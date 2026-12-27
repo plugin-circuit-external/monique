@@ -331,8 +331,10 @@ class mono_AudioDeviceManager : public RuntimeListener
 
     //==========================================================================
     // OUTPUT
+#if !MONIQUE_WCLAP
   private:
     juce::MidiMessageCollector cc_feedback_collector;
+#endif
 
   protected:
     COLD mono_AudioDeviceManager(RuntimeNotifyer *const runtime_notifyer_) noexcept;
@@ -346,6 +348,11 @@ class mono_AudioDeviceManager : public RuntimeListener
 };
 //==============================================================================
 
+#if MONIQUE_WCLAP // the feedback for a controller's lights would allocate and lock: left out
+inline void mono_AudioDeviceManager::send_feedback_message(int, int) noexcept {}
+inline void mono_AudioDeviceManager::clear_feedback_message(int) noexcept {}
+inline void mono_AudioDeviceManager::send_feedback_messages(juce::MidiBuffer &, int) noexcept {}
+#else
 inline void mono_AudioDeviceManager::send_feedback_message(int cc_number_, int cc_value_) noexcept
 {
     juce::MidiMessage message = juce::MidiMessage::controllerEvent(1, cc_number_, cc_value_);
@@ -363,6 +370,7 @@ inline void mono_AudioDeviceManager::send_feedback_messages(juce::MidiBuffer &mi
 {
     cc_feedback_collector.removeNextBlockOfMessages(midi_messages, num_samples_);
 }
+#endif
 #endif
 
 #endif // MONO_AUDIODEVICEMANAGER_H_INCLUDED

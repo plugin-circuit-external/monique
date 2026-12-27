@@ -2505,7 +2505,13 @@ bool MoniqueSynthData::get_morph_switch_state(int morpher_id_) const noexcept
 void MoniqueSynthData::morph(int morpher_id_, float morph_amount_left_to_right_,
                              bool force_) noexcept
 {
-    juce::ScopedLock locked(morph_lock);
+    const decltype(morph_lock)::ScopedLockType locked(morph_lock);
+#if MONIQUE_WCLAP
+    if (audio_processor)
+    {
+        audio_processor->silent_changes++;
+    }
+#endif
 
     if (force_)
     {
@@ -2531,7 +2537,13 @@ void MoniqueSynthData::morph(int morpher_id_, float morph_amount_left_to_right_,
 }
 void MoniqueSynthData::morph_switch_buttons(int morpher_id_, bool do_switch_) noexcept
 {
-    juce::ScopedLock locked(morph_lock);
+    const decltype(morph_lock)::ScopedLockType locked(morph_lock);
+#if MONIQUE_WCLAP
+    if (audio_processor)
+    {
+        audio_processor->silent_changes++;
+    }
+#endif
 
     if (do_switch_)
     {
@@ -2553,6 +2565,11 @@ void MoniqueSynthData::morph_switch_buttons(int morpher_id_, bool do_switch_) no
         morph_group_4->morph_switchs(morhp_switch_states[3]);
         break;
     }
+}
+bool MoniqueSynthData::is_gliding() const noexcept
+{
+    return morph_group_1->isTimerRunning() || morph_group_2->isTimerRunning() ||
+           morph_group_3->isTimerRunning() || morph_group_4->isTimerRunning();
 }
 void MoniqueSynthData::run_sync_morph() noexcept
 {
@@ -2977,6 +2994,11 @@ void MoniqueSynthData::refresh_banks_and_programms(MoniqueSynthData &synth_data)
 
     // PROGRAMS PER BANK
     synth_data.program_names_per_bank.clearQuick();
+#if MONIQUE_HEADLESS // the editor has the files
+    synth_data.program_names_per_bank.insertMultiple(0, juce::StringArray(), 26);
+    synth_data.refresh_morph_programms();
+    return;
+#endif
     for (int i = 0; i != 26; ++i)
     {
         synth_data.program_names_per_bank.add(juce::StringArray());
@@ -3196,6 +3218,7 @@ void MoniqueSynthData::create_internal_backup(const juce::String &programm_name_
         alternative_program_name = last_program;
     }
 
+#if !MONIQUE_HEADLESS
     if (ui_look_and_feel)
     {
         if (ui_look_and_feel->mainwindow)
@@ -3203,6 +3226,7 @@ void MoniqueSynthData::create_internal_backup(const juce::String &programm_name_
             ui_look_and_feel->mainwindow->triggerAsyncUpdate();
         }
     }
+#endif
 }
 bool MoniqueSynthData::create_new(const juce::String &new_name_) noexcept
 {
@@ -3216,7 +3240,7 @@ bool MoniqueSynthData::create_new(const juce::String &new_name_) noexcept
         refresh_banks_and_programms(*this);
         current_program = program_names_per_bank.getReference(current_bank).indexOf(name_to_use);
 
-        create_internal_backup(new_name_, banks[current_bank]);
+        create_internal_backup(name_to_use, banks[current_bank]);
     }
 
     return success;
@@ -3241,9 +3265,15 @@ bool MoniqueSynthData::rename(const juce::String &new_name_) noexcept
     if (success)
     {
         refresh_banks_and_programms(*this);
-        current_program = program_names_per_bank.getReference(current_bank).indexOf(new_name_);
+        current_program = program_names_per_bank.getReference(current_bank).indexOf(name);
 
-        create_internal_backup(new_name_, banks[current_bank]);
+        create_internal_backup(name, banks[current_bank]);
+#if MONIQUE_EDITOR
+        if (audio_processor)
+        {
+            audio_processor->is_state_to_send = true; // the name
+        }
+#endif
     }
 
     return success;
@@ -3315,6 +3345,13 @@ bool MoniqueSynthData::load(bool load_morph_groups, bool ignore_warnings_) noexc
 {
     arp_was_on_before_change = arp_sequencer_data->is_on || keep_arp_always_on;
     changed_programm++;
+#if MONIQUE_EDITOR
+    if (audio_processor && audio_processor->tell_engine)
+    {
+        audio_processor->tell_engine(MoniqueAudioProcessor::PROGRAM_LOADS);
+        audio_processor->is_state_to_send = true;
+    }
+#endif
 
     if (current_program == -1)
         return false;
@@ -3322,6 +3359,77 @@ bool MoniqueSynthData::load(bool load_morph_groups, bool ignore_warnings_) noexc
     return load(banks[current_bank],
                 program_names_per_bank.getReference(current_bank)[current_program],
                 load_morph_groups, ignore_warnings_);
+}
+bool MoniqueSynthData::is_like(const juce::XmlElement &xml_) const noexcept
+{
+    for (auto *const param : saveable_parameters)
+    {
+        const ParameterInfo &info = param->get_info();
+        const auto value = juce::jlimit<double>(info.min_value, info.max_value,
+                                                xml_.getDoubleAttribute(info.name, info.init_value));
+        if (std::abs(value - param->get_value()) > 1e-4 ||
+            (has_modulation(param) &&
+             std::abs(xml_.getDoubleAttribute(info.name + "_mod", info.init_modulation_amount) -
+                      param->get_modulation_amount()) > 1e-4))
+        {
+            return false;
+        }
+    }
+    if (id == MASTER)
+    {
+        for (int i = 0; i != SUM_MORPHER_GROUPS; ++i)
+        {
+            auto *const left = xml_.getChildByName("LeftMorphData_" + juce::String(i));
+            auto *const right = xml_.getChildByName("RightMorphData_" + juce::String(i));
+            if ((left && !left_morph_sources[i]->is_like(*left)) ||
+                (right && !right_morph_sources[i]->is_like(*right)))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+void MoniqueSynthData::recognise_program() noexcept
+{
+    const juce::String prefix("0RIGINAL WAS: ");
+    if (!alternative_program_name.startsWith(prefix))
+    {
+        return;
+    }
+
+    const juce::String name = alternative_program_name.substring(prefix.length());
+    if (name == FACTORY_NAME)
+    {
+        if (factory_default && is_like(*factory_default))
+        {
+            alternative_program_name = name;
+            current_program = -1;
+            calc_current_program_abs();
+        }
+        return;
+    }
+    // The bank that is shown first
+    for (int i = 0; i != banks.size(); ++i)
+    {
+        const int bank = (current_bank + i) % banks.size();
+        const int program = program_names_per_bank.getReference(bank).indexOf(name);
+        if (program >= 0)
+        {
+            auto xml = juce::XmlDocument(get_program_file(banks[bank], name)).getDocumentElement();
+            if (xml && is_like(*xml))
+            {
+                current_bank = bank;
+                current_program = program;
+                alternative_program_name = name;
+                calc_current_program_abs();
+                return;
+            }
+        }
+    }
+    // Something else: Save must not write it into the program that was selected before
+    current_program = -1;
+    calc_current_program_abs();
 }
 bool MoniqueSynthData::load_prev() noexcept
 {
@@ -3414,6 +3522,12 @@ void MoniqueSynthData::load_default() noexcept
     alternative_program_name = FACTORY_NAME;
 
     current_program = -1;
+#if MONIQUE_EDITOR
+    if (audio_processor)
+    {
+        audio_processor->is_state_to_send = true;
+    }
+#endif
 }
 // ==============================================================================
 void MoniqueSynthData::save_to(juce::XmlElement *xml_) noexcept
@@ -3474,6 +3588,13 @@ bool MoniqueSynthData::write2file(const juce::String &bank_name_,
 
     juce::XmlElement xml("PROJECT-1.0");
     save_to(&xml);
+#if MONIQUE_EDITOR
+    if (audio_processor)
+    {
+        audio_processor->is_state_to_send = true; // the name
+    }
+#endif
+
     return xml.writeTo(program_file, {});
 }
 void MoniqueSynthData::read_from(const juce::XmlElement *xml_) noexcept
@@ -3564,6 +3685,9 @@ void MoniqueSynthData::read_from(const juce::XmlElement *xml_) noexcept
 //==============================================================================
 void MoniqueSynthData::save_settings() const noexcept
 {
+#if MONIQUE_HEADLESS
+    return;
+#endif
     juce::File folder = GET_ROOT_FOLDER();
     folder = juce::File(folder.getFullPathName() + PROJECT_FOLDER);
     if (folder.createDirectory())
@@ -3592,7 +3716,13 @@ void MoniqueSynthData::save_settings() const noexcept
 
         ui_look_and_feel->colours.save_to(&xml);
 
-        xml.writeTo(settings_session_file, {});
+        // Called again and again: only what is new
+        const juce::String settings(xml.toString());
+        if (last_settings != settings)
+        {
+            last_settings = settings;
+            settings_session_file.replaceWithText(settings);
+        }
     }
 }
 void MoniqueSynthData::ask_and_save_if_changed(bool with_new_option) noexcept
@@ -3648,34 +3778,11 @@ void MoniqueSynthData::ask_and_save_if_changed(bool with_new_option) noexcept
 }
 void MoniqueSynthData::load_settings() noexcept
 {
+#if MONIQUE_HEADLESS
+    return;
+#endif
     juce::File project_folder = GET_ROOT_FOLDER();
     project_folder = juce::File(project_folder.getFullPathName() + PROJECT_FOLDER);
-    juce::File init_file = juce::File(project_folder.getFullPathName() + "/version.cfg");
-    {
-        if (not init_file.exists())
-        {
-            {
-                juce::File a_folder =
-                    juce::File(project_folder.getFullPathName() + juce::String("/A"));
-                juce::MemoryInputStream a_stream(BinaryData::A_zip, BinaryData::A_zipSize, false);
-                juce::ZipFile a_ziped_file(a_stream);
-                a_ziped_file.uncompressTo(project_folder.getFullPathName(), false);
-            }
-            {
-                juce::File themes_folder =
-                    juce::File(project_folder.getFullPathName() + juce::String("/Themes"));
-                juce::MemoryInputStream themes_stream(BinaryData::Themes_zip,
-                                                      BinaryData::Themes_zipSize, false);
-                juce::ZipFile themes_ziped_file(themes_stream);
-                themes_ziped_file.uncompressTo(project_folder.getFullPathName(), false);
-            }
-
-            init_file.appendText(ProjectInfo::versionString);
-
-            refresh_banks_and_programms(*this);
-        }
-    }
-
     DBG("About to read " << project_folder.getFullPathName());
     juce::File settings_session_file =
         juce::File(project_folder.getFullPathName() + juce::String("/session.mcfg"));
@@ -3689,13 +3796,13 @@ void MoniqueSynthData::load_settings() noexcept
             for (int i = 0; i != global_parameters.size(); ++i)
             {
                 Parameter *const param = global_parameters.getUnchecked(i);
-                if (ui_look_and_feel->show_values_always.ptr() != param)
+                // What the host automates or saves belongs to the project
+                if (ui_look_and_feel->show_values_always.ptr() != param && param != &is_stereo &&
+                    !automateable_parameters.contains(param))
                 {
                     read_parameter_from_file(*xml, param);
                 }
             }
-            set_to_stereo(is_stereo);
-            delay_record = false;
 
             if (is_standalone())
             {
@@ -3711,50 +3818,42 @@ void MoniqueSynthData::load_settings() noexcept
 }
 
 //==============================================================================
-void MoniqueSynthData::save_midi() const noexcept
+// The assignments are saved with the project
+void MoniqueSynthData::save_midi() const noexcept {}
+void MoniqueSynthData::read_midi() noexcept {}
+void MoniqueSynthData::write_midi_map(juce::XmlElement &xml_) const noexcept
 {
-    juce::File folder = GET_ROOT_FOLDER();
-    folder = juce::File(folder.getFullPathName() + PROJECT_FOLDER);
-    if (folder.createDirectory())
+    for (int i = 0; i != saveable_parameters.size(); ++i)
     {
-        juce::File midi_file(
-            juce::File(folder.getFullPathName() + juce::String("/") + "patch.midi"));
-
-        juce::XmlElement xml("MIDI-PATCH-1.0");
+        write_midi_to(xml_, saveable_parameters.getUnchecked(i));
+    }
+    for (int i = 0; i != global_parameters.size(); ++i)
+    {
+        write_midi_to(xml_, global_parameters.getUnchecked(i));
+    }
+}
+void MoniqueSynthData::read_midi_map(const juce::XmlElement *xml_) noexcept
+{
+    for (int i = 0; i != all_parameters.size(); ++i)
+    {
+        all_parameters.getUnchecked(i)->midi_control->clear();
+    }
+    if (xml_)
+    {
         for (int i = 0; i != saveable_parameters.size(); ++i)
         {
-            write_midi_to(xml, saveable_parameters.getUnchecked(i));
+            read_midi_from(*xml_, saveable_parameters.getUnchecked(i), audio_processor);
         }
         for (int i = 0; i != global_parameters.size(); ++i)
         {
-            write_midi_to(xml, global_parameters.getUnchecked(i));
-        }
-
-        xml.writeTo(midi_file, {});
-    }
-}
-void MoniqueSynthData::read_midi() noexcept
-{
-    juce::File folder = GET_ROOT_FOLDER();
-    juce::File midi_file =
-        juce::File(folder.getFullPathName() + PROJECT_FOLDER + juce::String("patch.midi"));
-    auto xml = juce::XmlDocument(midi_file).getDocumentElement();
-    if (xml)
-    {
-        if (xml->hasTagName("MIDI-PATCH-1.0"))
-        {
-            for (int i = 0; i != saveable_parameters.size(); ++i)
-            {
-                read_midi_from(*xml, saveable_parameters.getUnchecked(i), audio_processor);
-            }
-            for (int i = 0; i != global_parameters.size(); ++i)
-            {
-                read_midi_from(*xml, global_parameters.getUnchecked(i), audio_processor);
-            }
+            read_midi_from(*xml_, global_parameters.getUnchecked(i), audio_processor);
         }
     }
 }
 
+//==============================================================================
+//==============================================================================
+//==============================================================================
 MoniqueTuningData::~MoniqueTuningData()
 {
     if (mts_client != nullptr)

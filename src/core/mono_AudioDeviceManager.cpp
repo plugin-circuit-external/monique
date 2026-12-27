@@ -1314,7 +1314,9 @@ COLD mono_AudioDeviceManager::~mono_AudioDeviceManager() noexcept {}
 //==============================================================================
 COLD void mono_AudioDeviceManager::sample_rate_or_block_changed() noexcept
 {
+#if !MONIQUE_WCLAP
     cc_feedback_collector.reset(sample_rate);
+#endif
 }
 
 COLD void mono_AudioDeviceManager::clear_feedback_and_shutdown() noexcept

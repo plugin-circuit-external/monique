@@ -100,6 +100,20 @@ COLD SmoothedParameter::~SmoothedParameter() noexcept
         smooth_manager->smoothers.removeFirstMatchingValue(this);
     }
 }
+void SmoothedParameter::restart() noexcept
+{
+    values.clear();
+    modulation_power.clear();
+
+    simple_smoother.restart(0.001);
+    left_morph_smoother.restart(0.001);
+    right_morph_smoother.restart(0.001);
+    left_modulation_morph_smoother.restart(0.001);
+    right_modulation_morph_smoother.restart(0.001);
+    morph_power_smoother.restart(0.001);
+    modulation_power_smoother.restart(0.001);
+    amp_power_smoother.restart(0.001);
+}
 COLD void SmoothedParameter::set_offline() noexcept
 {
     if (smooth_manager)
@@ -194,10 +208,13 @@ class Smoother : RuntimeListener
 
             size_in_ms = size_in_ms_;
             size = juce::jmax(3, msToSamplesFast(size_in_ms_, sample_rate));
-            buffer.setSize(size, false);
+            if (buffer.get_size() < size)
+            {
+                buffer.setSize(size, false);
+            }
             ptr_to_buffer = buffer.getWritePointer();
 
-            if (pos > size)
+            if (pos >= size)
             {
                 pos = 0;
             }
@@ -214,8 +231,19 @@ class Smoother : RuntimeListener
   private:
     virtual void sample_rate_or_block_changed() noexcept override
     {
+        // The size changes while playing
+        const int max_size = msToSamplesFast(1000, sample_rate) + 1;
+        if (buffer.get_size() < max_size)
+        {
+            buffer.setSize(max_size, true);
+        }
         set_size_in_ms(size_in_ms, true);
     };
+    void restart() noexcept override
+    {
+        pos = 0;
+        reset(0);
+    }
 
   public:
     //==========================================================================
@@ -391,6 +419,28 @@ COLD DataBuffer::DataBuffer(int init_buffer_size_) noexcept
 {
 }
 COLD DataBuffer::~DataBuffer() noexcept {}
+void DataBuffer::clear() noexcept
+{
+    band_env_buffers.clear();
+    band_out_buffers.clear();
+    lfo_amplitudes.clear();
+    mfo_amplitudes.clear();
+    filter_output_samples_l_r.clear();
+    filter_stereo_output_samples.clear();
+    osc_samples.clear();
+    osc_switchs.clear();
+    osc_sync_switchs.clear();
+    modulator_samples.clear();
+    final_env.clear();
+    chorus_env.clear();
+    filter_input_samples.clear();
+    filter_input_env_amps.clear();
+    filter_output_samples.clear();
+    filter_env_amps.clear();
+    tmp_buffer.clear();
+    second_mono_buffer.clear();
+    velocity_buffer.clear();
+}
 
 //==============================================================================
 COLD void DataBuffer::resize_buffer_if_required(int size_) noexcept
@@ -514,6 +564,11 @@ class PerfectCycleCounter : RuntimeListener
     {
     }
     COLD ~PerfectCycleCounter() noexcept {}
+    void restart() noexcept override
+    {
+        reset();
+        frequency = delta = rate = cylces_per_sec = 0;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PerfectCycleCounter)
 };
@@ -597,6 +652,13 @@ class mono_BlitSaw
     {
     }
     COLD ~mono_BlitSaw() noexcept {}
+    void restart() noexcept
+    {
+        reset();
+        phase_offset = 0;
+        p_ = C2_ = phase_correction = a_ = 0;
+        m_ = 0;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_BlitSaw)
 };
@@ -705,6 +767,13 @@ class mono_BlitSquare
     {
     }
     COLD ~mono_BlitSquare() noexcept {}
+    void restart() noexcept
+    {
+        reset();
+        phase_offset = 0;
+        a_ = p_ = phase_correction = 0;
+        m_ = 0;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_BlitSquare)
 };
@@ -747,6 +816,7 @@ class mono_SineWave
     {
     }
     COLD ~mono_SineWave() noexcept {}
+    void restart() noexcept { last_tick_value = phase_offset = 0; }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_SineWave)
 };
@@ -834,6 +904,12 @@ class mono_SineWaveAutonom : public RuntimeListener
     {
     }
     COLD ~mono_SineWaveAutonom() noexcept {}
+    void restart() noexcept override
+    {
+        angle = 0;
+        new_cycle = false;
+        last_tick_value = 0;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_SineWaveAutonom)
 };
@@ -917,6 +993,12 @@ class mono_SineWaveAutonomShifted : public RuntimeListener
     {
     }
     COLD ~mono_SineWaveAutonomShifted() noexcept {}
+    void restart() noexcept override
+    {
+        angle = juce::MathConstants<double>::pi * 0.5;
+        new_cycle = false;
+        last_tick_value = 0;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_SineWaveAutonomShifted)
 };
@@ -934,6 +1016,7 @@ class mono_SineWaveAutonomShifted : public RuntimeListener
 class mono_Noise
 {
     juce::Random random;
+    juce::int64 seed;
     float last_tick_value;
 
   public:
@@ -943,7 +1026,18 @@ class mono_Noise
 
   public:
     //==========================================================================
-    COLD mono_Noise() noexcept : last_tick_value(0) {}
+    COLD mono_Noise() noexcept : seed(random.getSeed()), last_tick_value(0)
+    {
+#if MONIQUE_FIXED_NOISE // only for comparisons
+        static juce::int64 next_seed = 1;
+        random.setSeed(seed = next_seed++);
+#endif
+    }
+    void restart() noexcept
+    {
+        random.setSeed(seed);
+        last_tick_value = 0;
+    }
     COLD ~mono_Noise() noexcept {}
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_Noise)
@@ -996,6 +1090,7 @@ class mono_OnePole
         this->setPole(thePole);
     }
     COLD ~mono_OnePole() noexcept {}
+    void restart() noexcept { last_tick_value = 0; }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_OnePole)
 };
@@ -1093,6 +1188,16 @@ class mono_Modulate : public RuntimeListener
         filter.setGain(0.05);
     }
     COLD ~mono_Modulate() noexcept {}
+    void restart() noexcept override
+    {
+        vibrato.set_frequency(6.0);
+        swing.set_frequency(0);
+        swing.overwrite_angle(juce::MathConstants<float>::pi * 0.5);
+        filter.restart();
+        noise.restart();
+        last_tick_value = last_swing_frequency = 0;
+        noiseCounter = 330; // the constructor's, which doesn't know the sample rate yet
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_Modulate)
 };
@@ -1363,6 +1468,16 @@ class LFO : public RuntimeListener
     {
     }
     ~LFO() noexcept {}
+    void restart() noexcept override
+    {
+        delta = angle = 0;
+        last_samples_per_clock = -1;
+        last_speed = 0;
+        last_out = 0;
+        glide_samples = 0;
+        glide_counter = 0;
+        glide_value = 0;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LFO)
 };
@@ -1691,6 +1806,22 @@ class MasterOSC : public RuntimeListener
     {
     }
     COLD ~MasterOSC() noexcept {}
+    void restart() noexcept override
+    {
+        freq_glide_samples_left = 0;
+        freq_glide_delta = 0;
+        sync_glide_samples = 0;
+        sync_glide_samples_left = 0;
+        last_value = last_modulator_value = sync_value = sync_modulator_value = 0;
+        root_note = 60;
+        last_root_note = last_frequency = last_modulator_frequency = 0;
+        modulator_sync_cylces = modulator_run_circle = 0;
+        modulator_waits_for_sync_cycle = false;
+        saw_generator.restart();
+        square_generator.restart();
+        sine_generator.restart();
+        noise.restart();
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MasterOSC)
 };
@@ -1987,6 +2118,22 @@ class SecondOSC : public RuntimeListener
     {
     }
     COLD ~SecondOSC() noexcept {}
+    void restart() noexcept override
+    {
+        freq_glide_samples_left = 0;
+        freq_glide_delta = 0;
+        sync_glide_samples = 0;
+        sync_glide_samples_left = 0;
+        last_value = sync_value = 0;
+        root_note = 60;
+        last_root_note = last_frequency = 0;
+        last_tune = last_sync_was_to_tune = -25;
+        wait_for_new_master_cycle = false;
+        saw_generator.restart();
+        square_generator.restart();
+        sine_generator.restart();
+        noise.restart();
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SecondOSC)
 };
@@ -2164,6 +2311,11 @@ class mono_ENVOsccilator : public RuntimeListener
     {
     }
     COLD ~mono_ENVOsccilator() noexcept {}
+    void restart() noexcept override
+    {
+        reset();
+        sine_angle_start = shape = 0;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_ENVOsccilator)
 };
@@ -2403,6 +2555,12 @@ class ENV : RuntimeListener
     {
     }
     inline ~ENV() noexcept {}
+    void restart() noexcept override
+    {
+        current_stage = END_ENV;
+        last_sustain = 0;
+        goes_to_sustain = is_sustain = false;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ENV)
 };
@@ -2783,6 +2941,15 @@ class AnalogFilter : public RuntimeListener
         sample_rate_or_block_changed();
     }
     COLD ~AnalogFilter() noexcept {}
+    void restart() noexcept override
+    {
+        reset();
+        p = k = r = 1;
+        cutoff = 1000;
+        res = 1;
+        res_original = 0.99999;
+        force_update = true;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AnalogFilter)
 };
@@ -3044,6 +3211,13 @@ class FilterProcessor
         // double_filter[0]->reset();
         // double_filter[1]->reset();
         // double_filter[2]->reset();
+    }
+    void restart() noexcept
+    {
+        for (int i = 0; i != double_filter.size(); ++i)
+        {
+            double_filter.getUnchecked(i)->reset();
+        }
     }
 
   private:
@@ -4009,6 +4183,13 @@ inline void exec_last() noexcept
         sample_rate_or_block_changed();
     }
     COLD ~EQProcessor() noexcept {}
+    void restart() noexcept override
+    {
+        for (int band_id = 0; band_id != SUM_EQ_BANDS; ++band_id)
+        {
+            high_pass_filters[band_id].reset();
+        }
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EQProcessor)
 };
@@ -4282,6 +4463,7 @@ class mono_Chorus : public RuntimeListener
         buffer_size = sample_rate / 82.41;
         data_buffer.setSize(buffer_size, false);
         data_buffer.clear();
+        index = 0; // may be behind the end of a shorter one
 
         current_left_buffer = data_buffer.getWritePointer(LEFT);
         current_right_buffer = data_buffer.getWritePointer(RIGHT);
@@ -4312,6 +4494,17 @@ class mono_Chorus : public RuntimeListener
         osc_5.set_frequency(0.45);
     }
     COLD ~mono_Chorus() noexcept {}
+    // reset() clears nothing: the buffer still thinks it is clear, as it is written through the two pointers
+    void clear() noexcept
+    {
+        juce::FloatVectorOperations::clear(current_left_buffer, buffer_size);
+        juce::FloatVectorOperations::clear(current_right_buffer, buffer_size);
+    }
+    void restart() noexcept override
+    {
+        clear();
+        index = 0;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_Chorus)
 };
@@ -4353,6 +4546,24 @@ class mono_Delay : public RuntimeListener
     float *active_right_record_buffer;
     bool force_clear;
 
+    // How much of the buffers was in use since they were cleared: they are long
+    int used_reflexion_size = 0;
+    int used_record_size = 0;
+    void clear_reflexion() noexcept
+    {
+        const int size = juce::jmin(used_reflexion_size, reflexion_buffer.get_size());
+        juce::FloatVectorOperations::clear(reflexion_buffer.getWritePointer(LEFT), size);
+        juce::FloatVectorOperations::clear(reflexion_buffer.getWritePointer(RIGHT), size);
+        used_reflexion_size = 0;
+    }
+    void clear_record() noexcept
+    {
+        const int size = juce::jmin(used_record_size, record_buffer.get_size());
+        juce::FloatVectorOperations::clear(record_buffer.getWritePointer(LEFT), size);
+        juce::FloatVectorOperations::clear(record_buffer.getWritePointer(RIGHT), size);
+        used_record_size = 0;
+    }
+
     LinearSmootherMinMax<0, 1> record_switch_smoother;
 
     const float *const sin_lookup;
@@ -4382,6 +4593,9 @@ class mono_Delay : public RuntimeListener
             last_in_record_size = record_buffer_size_;
             update_record_stuff(bpm_);
         }
+        used_reflexion_size = juce::jmax(used_reflexion_size, reflexion_buffer_size,
+                                         current_reflexion_buffer_size);
+        used_record_size = juce::jmax(used_record_size, real_record_buffer_size);
 
         // TODO ATTENTION FIX, do not clear! -> but if not crash on sample rate changes
         /*
@@ -4615,7 +4829,9 @@ class mono_Delay : public RuntimeListener
                     }
                     else if (force_clear)
                     {
-                        record_buffer.clear();
+                        const int size_in_use = used_record_size;
+                        clear_record();
+                        used_record_size = size_in_use;
                         active_left_record_buffer = record_buffer.getWritePointer(LEFT);
                         active_right_record_buffer = record_buffer.getWritePointer(RIGHT);
                         force_clear = false;
@@ -4721,7 +4937,9 @@ class mono_Delay : public RuntimeListener
                     }
                     else if (force_clear)
                     {
-                        record_buffer.clear();
+                        const int size_in_use = used_record_size;
+                        clear_record();
+                        used_record_size = size_in_use;
                         active_left_record_buffer = record_buffer.getWritePointer(LEFT);
                         force_clear = false;
                     }
@@ -4756,6 +4974,13 @@ class mono_Delay : public RuntimeListener
     //==============================================================================
     COLD void sample_rate_or_block_changed() noexcept override
     {
+#if MONIQUE_EDITOR // never plays
+        return;
+#endif
+        // Memory for the slowest tempo: the tempo changes while playing
+        update_record_stuff(20);
+        update_reflexion_stuff(20);
+
         update_record_stuff(last_bmp_in);
         update_reflexion_stuff(last_bmp_in);
     }
@@ -4789,6 +5014,23 @@ class mono_Delay : public RuntimeListener
         record_switch_smoother.set_value(0);
     }
     COLD ~mono_Delay() noexcept {}
+    void clear() noexcept
+    {
+        clear_reflexion();
+        clear_record();
+    }
+    void restart() noexcept override
+    {
+        clear();
+        last_bmp_in = 20;
+        last_in_reflexion_size = last_in_record_size = 0;
+        reflexion_write_index = record_index = 0;
+        current_reflexion = 0;
+        current_reflexion_buffer_size = 1;
+        force_clear = false;
+        record_switch_smoother.restart();
+        sample_rate_or_block_changed();
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_Delay)
 };
@@ -5057,6 +5299,15 @@ class mono_Reverb : RuntimeListener
         sample_rate_or_block_changed();
     }
     COLD ~mono_Reverb() noexcept {}
+    void restart() noexcept override
+    {
+        reset();
+        parameters.roomSize = 0.5f;
+        parameters.wetLevel = 0.33f;
+        parameters.dryLevel = 0.4f;
+        parameters.width = 1.0f;
+        update_parameters();
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(mono_Reverb)
 };
@@ -5304,7 +5555,9 @@ class FXProcessor
                     // VISUALIZE BEFORE FONAL OUT
                     if (Monique_Ui_SegmentedMeter *meter = synth_data->audio_processor->peak_meter)
                     {
+#if !MONIQUE_HEADLESS
                         juce::ScopedLock locked(synth_data->audio_processor->peak_meter_lock);
+#endif
                         meter->process(left_out_buffer, num_samples_);
                     }
                     if (is_stereo)
@@ -5449,7 +5702,9 @@ class FXProcessor
                     // VISUALIZE BEFORE FONAL OUT
                     if (Monique_Ui_SegmentedMeter *meter = synth_data->audio_processor->peak_meter)
                     {
+#if !MONIQUE_HEADLESS
                         juce::ScopedLock locked(synth_data->audio_processor->peak_meter_lock);
+#endif
                         meter->process(left_out_buffer, num_samples_);
                     }
                     {
@@ -5806,6 +6061,15 @@ class ArpSequencer : public RuntimeListener
     }
 
     COLD ~ArpSequencer() noexcept {}
+    void restart() noexcept override
+    {
+        current_step = 0;
+        next_step_on_hold = 0;
+        step_at_sample_current_buffer = -1;
+        shuffle_to_back_counter = 0;
+        found_a_step = false;
+        user_arp_start_point_in_samples = 0;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ArpSequencer)
 };
@@ -6123,7 +6387,8 @@ void MoniqueSynthesiserVoice::start_internal(int midi_note_number_, float veloci
                     comparier2 = new low_last_compary();
                 }
 #else
-                auto comparier = std::make_unique<low_last_compary>();
+                low_last_compary low_last;
+                compary *const comparier = &low_last;
 #endif
 
                 int note_0_value = 0;
@@ -6739,14 +7004,9 @@ void MoniqueSynthesiserVoice::stop_controlled(const juce::MidiMessage &m_, int s
         const int reorder_allowed = 0;
         const int play_mode = PLAY_MODES::LIFO;
 #endif
-        if (const juce::MidiMessage *replacement =
-                tmp_note_down_store->remove_note(m_, play_mode, reorder_allowed))
-        {
-            start_internal(replacement->getNoteNumber(), replacement->getFloatVelocity(),
-                           sample_pos_, true, false, true);
-        }
+        tmp_note_down_store->remove_note(m_);
         // RESTART LAST
-        else if (tmp_note_down_store->get_last() && !reorder_allowed)
+        if (tmp_note_down_store->get_last() && !reorder_allowed)
         {
             const juce::MidiMessage *message = tmp_note_down_store->get_last();
             start_internal(message->getNoteNumber(), message->getFloatVelocity(), sample_pos_, true,
@@ -6807,7 +7067,7 @@ void MoniqueSynthesiserVoice::release_if_inactive() noexcept
     }
 
     if (fx_processor->final_env->get_current_stage() == END_ENV &&
-        !synth_data->audio_processor->amp_painter)
+        !synth_data->audio_processor->is_scope_open())
     {
         bool has_steps_enabled = false;
         for (int i = 0; i != SUM_ENV_ARP_STEPS; ++i)
@@ -7254,7 +7514,7 @@ void MoniqueSynthesiserVoice::render_block(juce::AudioSampleBuffer &output_buffe
                                            int step_number_, int absolute_step_number_,
                                            int start_sample_, int num_samples_) noexcept
 {
-    const bool render_anything = current_note != -1 || synth_data->audio_processor->amp_painter;
+    const bool render_anything = current_note != -1 || synth_data->audio_processor->is_scope_open();
 
     const int num_samples = num_samples_;
     if (num_samples == 0)
@@ -7822,6 +8082,49 @@ void MoniqueSynthesiserVoice::reset_internal() noexcept
         third_osc->reset();
         */
 }
+void MoniqueSynthesiserVoice::restart() noexcept
+{
+    current_note = -1;
+    pitch_offset = 0;
+    is_sostenuto_pedal_down = stopped_and_sostenuto_pedal_was_down = false;
+    is_soft_pedal_down = was_soft_pedal_down_on_note_start = false;
+    is_sustain_pedal_down = stopped_and_sustain_pedal_was_down = false;
+    current_velocity = 0;
+    current_step = current_running_arp_step = 0;
+    an_arp_note_is_already_running = false;
+    sample_position_for_restart_arp = -1;
+    clearCurrentNote();
+
+    for (int voice_id = 0; voice_id != SUM_FILTERS; ++voice_id)
+    {
+        filter_processors[voice_id]->restart();
+    }
+    fx_processor->zero_samples_counter = 0;
+    bypass_smoother.restart();
+    data_buffer->clear();
+
+    info->samples_since_start = info->relative_samples_since_start = 0;
+    info->bpm = 120;
+}
+void MoniqueSynthesiserVoice::release_all() noexcept
+{
+    eq_processor->start_release();
+    fx_processor->start_release(false, false);
+    for (int i = 0; i != SUM_FILTERS; ++i)
+    {
+        filter_processors[i]->start_release();
+    }
+    current_note = -1;
+    sample_position_for_restart_arp = -1;
+    stopped_and_sostenuto_pedal_was_down = stopped_and_sustain_pedal_was_down = false;
+}
+void MoniqueSynthesiserVoice::silence() noexcept
+{
+    release_all();
+    reset_internal();
+    fx_processor->delay.clear();
+    fx_processor->chorus.clear();
+}
 void MoniqueSynthesiserVoice::handle_sustain_pedal(bool down_) noexcept
 {
     is_sustain_pedal_down = down_;
@@ -7850,27 +8153,49 @@ void MoniqueSynthesiserVoice::handle_soft_pedal(bool down_) noexcept { is_soft_p
 void MoniqueSynthesiserVoice::clear_record_buffer() noexcept
 {
     fx_processor->delay.clear_record_buffer();
+#if MONIQUE_EDITOR
+    if (audio_processor->tell_engine)
+    {
+        audio_processor->tell_engine(MoniqueAudioProcessor::CLEAR_RECORD_BUFFER);
+    }
+#endif
 }
 float MoniqueSynthesiserVoice::get_filter_env_amp(int filter_id_) const noexcept
 {
+#if MONIQUE_EDITOR
+    return audio_processor->engine_state.filter_env_amps[filter_id_];
+#endif
     return filter_processors[filter_id_]->env->get_amp();
 }
 float MoniqueSynthesiserVoice::get_lfo_amp(int lfo_id_) const noexcept
 {
+#if MONIQUE_EDITOR
+    return audio_processor->engine_state.lfo_amps[lfo_id_];
+#endif
     return lfos[lfo_id_]->get_current_amp();
 }
 float MoniqueSynthesiserVoice::get_mfo_amp(int lfo_id_) const noexcept
 {
+#if MONIQUE_EDITOR
+    return audio_processor->engine_state.mfo_amps[lfo_id_];
+#endif
     return mfos[lfo_id_]->get_current_amp();
 }
 float MoniqueSynthesiserVoice::get_arp_sequence_amp(int step_) const noexcept
 {
+#if MONIQUE_EDITOR
+    return audio_processor->engine_state.step == step_ ? audio_processor->engine_state.step_amp : 0;
+#endif
     if (arp_sequencer->get_current_step() == step_)
     {
         return fx_processor->final_env->get_amp() * 0.99f + 0.01f;
     }
 
     return 0;
+}
+int MoniqueSynthesiserVoice::get_current_arp_step() const noexcept
+{
+    return arp_sequencer->get_current_step();
 }
 float MoniqueSynthesiserVoice::get_current_frequency() const noexcept
 {
@@ -7897,6 +8222,9 @@ void MoniqueSynthesizer::handleBankSelect(int controllerValue) noexcept
 }
 void MoniqueSynthesizer::handleProgramChange(int midiChannel, int programNumber)
 {
+#if MONIQUE_HEADLESS // has no programs
+    return;
+#endif
     if (programNumber != synth_data->get_current_program())
     {
         synth_data->set_current_program(programNumber);
@@ -7936,6 +8264,20 @@ void MoniqueSynthesizer::handleController(int midiChannel, int cc_number_, int c
             cc_number_ = 0; // WE NOW USE PROGRAM CHANGE
         }
 
+        if (midi_control_handler->samples_to_catch.load() > 0)
+        {
+            midi_control_handler->caught_controller =
+                midiChannel == 2 ? cc_number_ + 128 : cc_number_;
+            return;
+        }
+#if MONIQUE_HEADLESS
+        // The editor's shift button, which it passes on to its sliders
+        for (int i = 0; i != paramters.size(); ++i)
+        {
+            paramters.getUnchecked(i)->midi_control->set_ctrl_mode(synth_data->shift);
+        }
+#endif
+
         // CONTROL
         if (!learing_param)
         {
@@ -7953,30 +8295,42 @@ void MoniqueSynthesizer::handleController(int midiChannel, int cc_number_, int c
         // TRAIN
         else
         {
-            if (midi_control_handler->handle_incoming_message(midiChannel == 2 ? cc_number_ + 128
-                                                                               : cc_number_))
+            learn_controller(midiChannel == 2 ? cc_number_ + 128 : cc_number_);
+        }
+    }
+    }
+}
+void MoniqueSynthesizer::restart() noexcept
+{
+    note_down_store.reset();
+    program_chnage_counter = synth_data->changed_programm;
+}
+void MoniqueSynthesizer::learn_controller(int controller_) noexcept
+{
+    Parameter *const learing_param = midi_control_handler->is_learning();
+    if (!learing_param)
+    {
+        return;
+    }
+    juce::Array<Parameter *> &paramters = synth_data->get_all_parameters();
+    if (midi_control_handler->handle_incoming_message(controller_))
+    {
+        // CLEAR SIBLINGS IF WE HAVE SOMETHING SUCCESSFUL TRAINED
+        juce::String learning_param_name = learing_param->get_info().name;
+        for (int i = 0; i != paramters.size(); ++i)
+        {
+            Parameter *const param = paramters.getUnchecked(i);
+            if (param != learing_param)
             {
-                // CLEAR SIBLINGS IF WE HAVE SOMETHING SUCCESSFUL TRAINED
-                juce::String learning_param_name = learing_param->get_info().name;
-                for (int i = 0; i != paramters.size(); ++i)
+                if (param->midi_control->get_is_ctrl_version_of_name() != learning_param_name)
                 {
-                    Parameter *const param = paramters.getUnchecked(i);
-                    if (param != learing_param)
+                    if (param->midi_control->is_listen_to(controller_))
                     {
-                        if (param->midi_control->get_is_ctrl_version_of_name() !=
-                            learning_param_name)
-                        {
-                            if (param->midi_control->is_listen_to(
-                                    midiChannel == 2 ? cc_number_ + 128 : cc_number_))
-                            {
-                                param->midi_control->clear();
-                            }
-                        }
+                        param->midi_control->clear();
                     }
                 }
             }
         }
-    }
     }
 }
 void MoniqueSynthesizer::handlePitchWheel(int /*midiChannel*/, int wheelValue)
@@ -7985,376 +8339,75 @@ void MoniqueSynthesizer::handlePitchWheel(int /*midiChannel*/, int wheelValue)
 }
 
 //==============================================================================
+// One voice: the last note plays, the others wait. All in fixed memory, a note is in it only once.
 void MoniqueSynthesizer::NoteDownStore::add_note(const juce::MidiMessage &midi_message_,
                                                  int play_mode_) noexcept
 {
-    if (!notes_down.contains(midi_message_))
+    const int note = midi_message_.getNoteNumber();
+    for (int i = 0; i != num_notes_down; ++i)
     {
-        notes_down.add(NoteDownStore::MidiMessageCompareable(midi_message_));
-        bool success = false;
-        for (int i = 0; i != MAX_PLAYBACK_NOTES; ++i)
+        if (notes_down[i].getNoteNumber() == note)
         {
-            if (notes_down_order.getUnchecked(i) == nullptr)
-            {
-                notes_down_order.getReference(i) =
-                    new NoteDownStore::MidiMessageCompareable(midi_message_);
-                success = true;
-                break;
-            }
-        }
-        // REPLACE FIRST
-        if (!success)
-        {
-            juce::Array<MidiMessageCompareable *> messages;
-            juce::Array<MidiMessageCompareable *> messagesToKill;
-            for (int i = 0; i != MAX_PLAYBACK_NOTES; ++i)
-            {
-                if (MidiMessageCompareable *message = notes_down_order.getUnchecked(i))
-                {
-                    messages.add(message);
-                }
-            }
-
-            if (messages.size())
-            {
-                if (play_mode_ == PLAY_MODES::LOW)
-                {
-                    int higest_note = -1;
-                    if (messages.size() == 2)
-                    {
-                        higest_note =
-                            juce::jmax(messages[0]->getNoteNumber(), messages[1]->getNoteNumber());
-                    }
-                    else if (messages.size() == 3)
-                    {
-                        higest_note =
-                            juce::jmax(messages[0]->getNoteNumber(), messages[1]->getNoteNumber(),
-                                       messages[2]->getNoteNumber());
-                    }
-                    else
-                    {
-                        higest_note = messages[0]->getNoteNumber();
-                    }
-                    if (higest_note > midi_message_.getNoteNumber())
-                    {
-                        for (int i = 0; i != messages.size(); ++i)
-                        {
-                            if (messages[i]->getNoteNumber() == higest_note)
-                            {
-                                int working_index = notes_down_order.indexOf(messages[i]);
-                                messagesToKill.add(notes_down_order.getUnchecked(working_index));
-                                notes_down_order.getReference(working_index) =
-                                    new NoteDownStore::MidiMessageCompareable(midi_message_);
-                                break;
-                            }
-                        }
-                    }
-                }
-                else if (play_mode_ == PLAY_MODES::HIGH)
-                {
-                    int lowest_note = 999;
-                    if (messages.size() == 2)
-                    {
-                        lowest_note =
-                            juce::jmax(messages[0]->getNoteNumber(), messages[1]->getNoteNumber());
-                    }
-                    else if (messages.size() == 3)
-                    {
-                        lowest_note =
-                            juce::jmax(messages[0]->getNoteNumber(), messages[1]->getNoteNumber(),
-                                       messages[2]->getNoteNumber());
-                    }
-                    else
-                    {
-                        lowest_note = messages[0]->getNoteNumber();
-                    }
-                    if (lowest_note < midi_message_.getNoteNumber())
-                    {
-                        for (int i = 0; i != messages.size(); ++i)
-                        {
-                            if (messages[i]->getNoteNumber() == lowest_note)
-                            {
-                                int working_index = notes_down_order.indexOf(messages[i]);
-                                messagesToKill.add(notes_down_order.getUnchecked(working_index));
-                                notes_down_order.getReference(working_index) =
-                                    new NoteDownStore::MidiMessageCompareable(midi_message_);
-                                break;
-                            }
-                        }
-                    }
-                }
-                else if (play_mode_ == PLAY_MODES::LIFO)
-                {
-                    for (int i = notes_down.size() - 1; i >= 0; --i)
-                    {
-                        for (int k = 0; k != messages.size(); ++k)
-                        {
-                            if (notes_down.getUnchecked(i).getNoteNumber() ==
-                                messages.getUnchecked(k)->getNoteNumber())
-                            {
-                                int working_index = notes_down_order.indexOf(messages[k]);
-                                messagesToKill.add(notes_down_order.getUnchecked(working_index));
-                                notes_down_order.getReference(working_index) =
-                                    new NoteDownStore::MidiMessageCompareable(midi_message_);
-                                i = -1;
-                                break;
-                            }
-                        }
-                    }
-                }
-                else if (play_mode_ == PLAY_MODES::FIFO)
-                {
-                    for (int i = 0; i < notes_down.size(); ++i)
-                    {
-                        for (int k = 0; k != messages.size(); ++k)
-                        {
-                            if (notes_down.getReference(i).getNoteNumber() ==
-                                messages.getUnchecked(k)->getNoteNumber())
-                            {
-                                int working_index = notes_down_order.indexOf(messages[k]);
-                                messagesToKill.add(notes_down_order.getUnchecked(working_index));
-                                notes_down_order.getReference(working_index) =
-                                    new NoteDownStore::MidiMessageCompareable(midi_message_);
-                                i = notes_down.size();
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            for (int i = 0; i != messagesToKill.size(); ++i)
-            {
-                delete messagesToKill.getUnchecked(i);
-            }
+            return;
         }
     }
+
+    notes_down[num_notes_down++] = midi_message_;
+    playing_note = midi_message_;
+    is_playing_note = true;
+    held_keys[note / 32] |= 1u << (note % 32);
 }
-const juce::MidiMessage *
-MoniqueSynthesizer::NoteDownStore::remove_note(const juce::MidiMessage &midi_message_,
-                                               int play_mode_, bool reorder_allowed_) noexcept
+void MoniqueSynthesizer::NoteDownStore::remove_note(const juce::MidiMessage &midi_message_) noexcept
 {
-    notes_down.removeFirstMatchingValue(midi_message_);
-    for (int i = 0; i != MAX_PLAYBACK_NOTES; ++i)
+    const int note = midi_message_.getNoteNumber();
+    for (int i = 0; i != num_notes_down; ++i)
     {
-        if (juce::MidiMessage *message = notes_down_order.getUnchecked(i))
+        if (notes_down[i].getNoteNumber() == note)
         {
-            if (message->getNoteNumber() == midi_message_.getNoteNumber())
+            for (int k = i + 1; k != num_notes_down; ++k)
             {
-                if (reorder_allowed_)
-                {
-                    notes_down_order.getReference(i) = get_replacement(*message, play_mode_, i);
-                }
-                else
-                {
-                    notes_down_order.getReference(i) = nullptr;
-                }
-                delete message;
-                return notes_down_order.getUnchecked(i);
+                notes_down[k - 1] = notes_down[k];
             }
+            --num_notes_down;
+            break;
         }
     }
-
-    return nullptr;
-}
-MoniqueSynthesizer::NoteDownStore::MidiMessageCompareable *
-MoniqueSynthesizer::NoteDownStore::get_replacement(const juce::MidiMessage &message_,
-                                                   int play_mode_, int index_) noexcept
-{
-    juce::Array<MidiMessageCompareable *> messages;
-    if (MidiMessageCompareable *message = notes_down_order.getUnchecked(0))
+    if (is_playing_note && playing_note.getNoteNumber() == note)
     {
-        messages.add(message);
+        is_playing_note = false;
     }
-    if (MidiMessageCompareable *message = notes_down_order.getUnchecked(1))
-    {
-        messages.add(message);
-    }
-    if (MidiMessageCompareable *message = notes_down_order.getUnchecked(2))
-    {
-        messages.add(message);
-    }
-
-    int index_of_return = -1;
-    if (play_mode_ == PLAY_MODES::LOW)
-    {
-        int lowest_note = 999;
-        for (int i = 0; i != notes_down.size(); ++i)
-        {
-            const MidiMessageCompareable &message = notes_down.getReference(i);
-            if (message.getNoteNumber() < lowest_note)
-            {
-                bool contains = false;
-                for (int k = 0; k != messages.size(); ++k)
-                {
-                    if (messages.getUnchecked(k)->getNoteNumber() == message.getNoteNumber())
-                    {
-                        contains = true;
-                        break;
-                    }
-                }
-                if (!contains)
-                {
-                    lowest_note = message.getNoteNumber();
-                    index_of_return = i;
-                }
-            }
-        }
-    }
-    else if (play_mode_ == PLAY_MODES::HIGH)
-    {
-        int higest_note = -999;
-        for (int i = 0; i != notes_down.size(); ++i)
-        {
-            const MidiMessageCompareable &message = notes_down.getReference(i);
-            if (message.getNoteNumber() > higest_note)
-            {
-                bool contains = false;
-                for (int k = 0; k != messages.size(); ++k)
-                {
-                    if (messages.getUnchecked(k)->getNoteNumber() == message.getNoteNumber())
-                    {
-                        contains = true;
-                        break;
-                    }
-                }
-                if (!contains)
-                {
-                    higest_note = message.getNoteNumber();
-                    index_of_return = i;
-                }
-            }
-        }
-    }
-    else if (play_mode_ == PLAY_MODES::LIFO)
-    {
-        for (int i = notes_down.size() - 1; i >= 0; --i)
-        {
-            bool contains = false;
-            for (int k = 0; k != messages.size(); ++k)
-            {
-                if (notes_down.getReference(i).getNoteNumber() ==
-                    messages.getUnchecked(k)->getNoteNumber())
-                {
-                    contains = true;
-                    break;
-                }
-            }
-            if (!contains)
-            {
-                index_of_return = i;
-                break;
-            }
-        }
-    }
-    else if (play_mode_ == PLAY_MODES::FIFO)
-    {
-        for (int i = notes_down.size() - 1; i >= 0; --i)
-        {
-            bool contains = false;
-            for (int k = 0; k != messages.size(); ++k)
-            {
-                if (notes_down.getReference(i).getNoteNumber() ==
-                    messages.getUnchecked(k)->getNoteNumber())
-                {
-                    contains = true;
-                    break;
-                }
-            }
-            if (!contains)
-            {
-                index_of_return = i;
-                break;
-            }
-        }
-    }
-
-    if (index_of_return > -1)
-    {
-        return new NoteDownStore::MidiMessageCompareable(notes_down.getUnchecked(index_of_return));
-    }
-    else
-    {
-        return nullptr;
-    }
+    held_keys[note / 32] &= ~(1u << (note % 32));
 }
 void MoniqueSynthesizer::NoteDownStore::reset() noexcept
 {
-    notes_down.clearQuick();
-    for (int i = 0; i != MAX_PLAYBACK_NOTES; ++i)
+    num_notes_down = 0;
+    is_playing_note = false;
+    for (auto &keys : held_keys)
     {
-        if (juce::MidiMessage *message = notes_down_order.getUnchecked(i))
-        {
-            delete message;
-            notes_down_order.getReference(i) = nullptr;
-        }
+        keys = 0;
     }
 }
-bool MoniqueSynthesizer::NoteDownStore::is_empty() const noexcept { return notes_down.size() == 0; }
+bool MoniqueSynthesizer::NoteDownStore::is_empty() const noexcept { return num_notes_down == 0; }
 const juce::MidiMessage *MoniqueSynthesizer::NoteDownStore::get_last() const noexcept
 {
-    if (notes_down.size() > 0)
-    {
-        return &notes_down.getReference(notes_down.size() - 1);
-    }
-    else
-    {
-        return nullptr;
-    }
+    return num_notes_down > 0 ? &notes_down[num_notes_down - 1] : nullptr;
 }
 const int
 MoniqueSynthesizer::NoteDownStore::get_id(const juce::MidiMessage &message_) const noexcept
 {
-    for (int i = 0; i != MAX_PLAYBACK_NOTES; ++i)
-    {
-        if (juce::MidiMessage *message = notes_down_order.getUnchecked(i))
-        {
-            if (message_.getNoteNumber() == message->getNoteNumber())
-            {
-                return i;
-            }
-        }
-    }
-
-    return -1;
+    return get_id(message_.getNoteNumber());
 }
 const int MoniqueSynthesizer::NoteDownStore::get_id(int note_number_) const noexcept
 {
-    for (int i = 0; i != MAX_PLAYBACK_NOTES; ++i)
-    {
-        if (juce::MidiMessage *message = notes_down_order.getUnchecked(i))
-        {
-            if (note_number_ == message->getNoteNumber())
-            {
-                return i;
-            }
-        }
-    }
-
-    return -1;
+    return is_playing_note && playing_note.getNoteNumber() == note_number_ ? 0 : -1;
 }
 const juce::MidiMessage *MoniqueSynthesizer::NoteDownStore::get_at(int index_) const noexcept
 {
-    if (index_ < 0 || index_ >= notes_down_order.size())
-    {
-        return nullptr;
-    }
-    else
-    {
-        return notes_down_order.getUnchecked(index_);
-    }
-}
-void MoniqueSynthesizer::NoteDownStore::swap(int index_a_, int index_b_) noexcept
-{
-    notes_down_order.swap(index_a_, index_b_);
+    return index_ == 0 && is_playing_note ? &playing_note : nullptr;
 }
 MoniqueSynthesizer::NoteDownStore::NoteDownStore(MoniqueSynthData *const synth_data_) noexcept
     : synth_data(synth_data_)
 {
-    for (int i = 0; i != MAX_PLAYBACK_NOTES; ++i)
-    {
-        notes_down_order.add(nullptr);
-    }
 }
 MoniqueSynthesizer::NoteDownStore::~NoteDownStore() noexcept {}
 
@@ -8475,9 +8528,6 @@ void MoniqueSynthesizer::process_next_block(juce::AudioBuffer<float> &outputAudi
 
         // FIXME - what was the intent here?
         {
-            static bool fix_oss_port_issue = false;
-            jassert(fix_oss_port_issue);
-            fix_oss_port_issue = true;
         }
         // if (samplesToNextMidiMessage < minimumSubBlockSize)
         {
@@ -8541,9 +8591,15 @@ void MoniqueSynthesizer::handle_midi_event(const juce::MidiMessage &m, int pos_i
     {
         voice->stop_controlled(m, pos_in_buffer_);
     }
-    else if (m.isAllNotesOff() || m.isAllSoundOff())
+    else if (m.isAllNotesOff())
     {
-        allNotesOff(channel, true);
+        note_down_store.reset();
+        voice->release_all();
+    }
+    else if (m.isAllSoundOff())
+    {
+        note_down_store.reset();
+        voice->silence();
     }
     else if (m.isPitchWheel())
     {
@@ -8612,7 +8668,7 @@ void MoniqueSynthData::get_full_mfo(LFOData &mfo_data_, juce::Array<float> &curv
     int count_time =
         runtime_notifyer->get_sample_rate() * 2; // msToSamplesFast( 44100, sample_rate );
     int i = 0;
-    const int blocksize = runtime_notifyer->get_block_size() / 2;
+    const int blocksize = juce::jmax(1, runtime_notifyer->get_block_size() / 2);
     float *buffer = new float[blocksize];
     curve.ensureStorageAllocated(count_time + blocksize);
 

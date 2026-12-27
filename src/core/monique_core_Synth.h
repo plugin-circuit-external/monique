@@ -156,6 +156,14 @@ class MoniqueSynthesiserVoice : public juce::SynthesiserVoice
     float get_current_velocity() const noexcept;
     void reset(bool force = false) noexcept;
     void reset_internal() noexcept;
+    // As constructed, together with RuntimeNotifyer::restart_listeners()
+    void restart() noexcept;
+    // Like letting all keys go
+    void release_all() noexcept;
+    // At once, with the tails of the effects
+    void silence() noexcept;
+    // For the editor, whose own voice never plays
+    void show_current_note(int note_) noexcept { current_note = note_; }
     void handle_sustain_pedal(bool down_) noexcept;
     void handle_sostueno_pedal(bool down_) noexcept;
     void handle_soft_pedal(bool down_) noexcept;
@@ -168,6 +176,7 @@ class MoniqueSynthesiserVoice : public juce::SynthesiserVoice
     float get_lfo_amp(int lfo_id_) const noexcept;
     float get_mfo_amp(int mfo_id_) const noexcept;
     float get_arp_sequence_amp(int step_) const noexcept;
+    int get_current_arp_step() const noexcept;
     float get_current_frequency() const noexcept;
 
   public:
@@ -238,24 +247,23 @@ class MoniqueSynthesizer : public juce::Synthesiser
             MidiMessageCompareable() noexcept {}
         };
 
-        juce::Array<MidiMessageCompareable> notes_down; // 0 will be no note or off
-        juce::Array<MidiMessageCompareable *> notes_down_order;
+        std::array<MidiMessageCompareable, 128> notes_down; // in the order they came
+        int num_notes_down = 0;
+        MidiMessageCompareable playing_note;
+        bool is_playing_note = false;
+        std::atomic<std::uint32_t> held_keys[4]{}; // the same, for the main thread
 
         //==============================================================================
         void add_note(const juce::MidiMessage &midi_message_, int play_mode_) noexcept;
-        // Returns a replacement, if exist
-        const juce::MidiMessage *remove_note(const juce::MidiMessage &midi_message_, int play_mode_,
-                                             bool reorder_allowed_) noexcept;
-        MidiMessageCompareable *get_replacement(const juce::MidiMessage &message_, int play_mode_,
-                                                int index_) noexcept;
-        int size() const noexcept { return notes_down.size(); }
+        void remove_note(const juce::MidiMessage &midi_message_) noexcept;
+        int size() const noexcept { return num_notes_down; }
         bool is_empty() const noexcept;
         const juce::MidiMessage *get_last() const noexcept;
         const int get_id(const juce::MidiMessage &message_) const noexcept;
         const int get_id(int note_number_) const noexcept;
         // can be nullptr if nothing is on
         const juce::MidiMessage *get_at(int index_) const noexcept;
-        void swap(int index_a_, int index_b_) noexcept;
+        void swap(int, int) noexcept {} // there is one place
 
         //==============================================================================
         void reset() noexcept;
@@ -275,8 +283,17 @@ class MoniqueSynthesizer : public juce::Synthesiser
                            int numSamples) noexcept;
 
     void reset_note_down_store() { note_down_store.reset(); }
+    const NoteDownStore &get_note_down_store() const noexcept { return note_down_store; }
+    void restart() noexcept;
+    void learn_controller(int controller_) noexcept;
 
   private:
+    // There is only one. The original's search for the oldest one allocates
+    juce::SynthesiserVoice *findVoiceToSteal(juce::SynthesiserSound *, int, int) const override
+    {
+        return voice;
+    }
+
     NoteDownStore note_down_store;
 
   private:

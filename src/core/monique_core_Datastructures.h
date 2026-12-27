@@ -183,6 +183,7 @@ class DataBuffer // DEFINITION IN SYNTH.CPP
 
   public:
     // ==============================================================================
+    void clear() noexcept;
     COLD DataBuffer(int init_buffer_size_) noexcept;
     COLD ~DataBuffer() noexcept;
 
@@ -213,6 +214,8 @@ class RuntimeListener
   private:
     COLD virtual void set_block_size(int bs_) noexcept;
     COLD virtual void sample_rate_or_block_changed() noexcept = 0;
+    // Back to what the constructor and the current sample rate give. Allocates nothing.
+    virtual void restart() noexcept {}
 
   protected:
     //==========================================================================
@@ -239,6 +242,14 @@ class RuntimeNotifyer : public juce::DeletedAtShutdown
     //==========================================================================
     void set_sample_rate(double sr_) noexcept;
     void set_block_size(int bs_) noexcept;
+    // Members register after their owners, so owners have the last word
+    void restart_listeners() noexcept
+    {
+        for (int i = listeners.size(); --i >= 0;)
+        {
+            listeners.getUnchecked(i)->restart();
+        }
+    }
 
     double get_sample_rate() const noexcept { return sample_rate; }
     int get_block_size() const noexcept { return block_size; }
@@ -517,6 +528,7 @@ class SmoothedParameter : RuntimeListener
         return values.getReadPointer();
     }
     inline void sample_rate_or_block_changed() noexcept override;
+    void restart() noexcept override;
 
     //==========================================================================
     COLD SmoothedParameter(SmoothManager *const smooth_manager_,
@@ -1556,6 +1568,10 @@ struct MoniqueSynthData : ParameterListener
     }
     inline juce::Array<Parameter *> &get_global_parameters() noexcept { return global_parameters; }
     inline juce::Array<Parameter *> &get_all_parameters() noexcept { return all_parameters; }
+    inline juce::Array<Parameter *> &get_saveable_parameters() noexcept
+    {
+        return saveable_parameters;
+    }
 
     bool arp_was_on_before_change = false;
     int changed_programm = -3;
@@ -1601,7 +1617,11 @@ struct MoniqueSynthData : ParameterListener
   private:
     COLD void init_morph_groups(DATA_TYPES data_type, MoniqueSynthData *master_data_) noexcept;
 
+#if MONIQUE_HEADLESS
+    juce::DummyCriticalSection morph_lock; // the main thread holds the processor's callback lock
+#else
     juce::CriticalSection morph_lock;
+#endif
 
   public:
     void set_to_stereo(bool state_) noexcept;
@@ -1720,6 +1740,17 @@ struct MoniqueSynthData : ParameterListener
     // ==============================================================================
     void save_midi() const noexcept;
     void read_midi() noexcept;
+    // Writes and reads the assignments of the MIDI controllers. Reading replaces all.
+    void write_midi_map(juce::XmlElement &xml_) const noexcept;
+    // After a state: if it is an unchanged program of the list, that one is selected
+    void recognise_program() noexcept;
+    bool is_like(const juce::XmlElement &xml_) const noexcept;
+    void read_midi_map(const juce::XmlElement *xml_) noexcept;
+    // The glide to new morph sources
+    bool is_gliding() const noexcept;
+
+  private:
+    mutable juce::String last_settings;
 
   public:
     // ==============================================================================

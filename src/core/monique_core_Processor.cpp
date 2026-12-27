@@ -33,6 +33,9 @@
 //==============================================================================
 COLD juce::AudioProcessorEditor *MoniqueAudioProcessor::createEditor()
 {
+#if MONIQUE_HEADLESS
+    return nullptr;
+#else
     if (!ui_refresher)
     {
         ui_refresher = std::make_unique<Monique_Ui_Refresher>(
@@ -40,6 +43,7 @@ COLD juce::AudioProcessorEditor *MoniqueAudioProcessor::createEditor()
     }
 
     return new Monique_Ui_Mainwindow(ui_refresher.get());
+#endif
 }
 juce::AudioProcessor *JUCE_CALLTYPE createPluginFilter() { return new MoniqueAudioProcessor(); }
 
@@ -164,13 +168,55 @@ struct MoniqueAudioProcessor::standalone_features : public juce::Timer
     }
 };
 
+#if MONIQUE_WCLAP
+// JUCE 8 has no parameters by index. One for each, the slots of the modulations as well: the id is
+// made of the index, as clap-juce-extensions does it for the original's own CLAP.
+class MoniqueAudioProcessor::HostParameter : public juce::AudioProcessorParameter
+{
+    MoniqueAudioProcessor &owner;
+    const int index;
+
+    const Parameter *param() const { return owner.automateable_parameters.getUnchecked(index); }
+
+  public:
+    HostParameter(MoniqueAudioProcessor &owner_, int index_) : owner(owner_), index(index_) {}
+
+    float getValue() const override { return owner.getParameter(index); }
+    void setValue(float value_) override { owner.setParameter(index, value_); }
+    float getDefaultValue() const override { return owner.getParameterDefaultValue(index); }
+    juce::String getName(int length_) const override
+    {
+        return owner.getParameterName(index).substring(0, length_);
+    }
+    juce::String getLabel() const override { return owner.getParameterLabel(index); }
+    int getNumSteps() const override
+    {
+        return isBoolean() ? 2 : owner.getParameterNumSteps(index);
+    }
+    bool isDiscrete() const override { return param() && type_of(param()) != IS_FLOAT; }
+    bool isBoolean() const override { return param() && type_of(param()) == IS_BOOL; }
+    bool isAutomatable() const override { return owner.isParameterAutomatable(index); }
+    bool isMetaParameter() const override { return owner.isMetaParameter(index); }
+    juce::String getText(float value_, int length_) const override
+    {
+        return owner.get_parameter_text_for(index, value_).substring(0, length_);
+    }
+    float getValueForText(const juce::String &text_) const override
+    {
+        return owner.get_percent_for_text(index, text_);
+    }
+};
+#endif
+
 COLD MoniqueAudioProcessor::MoniqueAudioProcessor() noexcept
     : mono_AudioDeviceManager(new RuntimeNotifyer()), stored_note(-1), stored_velocity(0),
       peak_meter(nullptr), force_sample_rate_update(true), sampleReader(nullptr), samplePosition(0),
       lastBlockTime(0), restore_time(-1), amp_painter(nullptr),
       AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true))
 {
+#if !MONIQUE_WCLAP
     juce::SystemStats::setApplicationCrashHandler(&crash_handler);
+#endif
 
     scoped_shared_global_settings = get_shared_status();
     scoped_shared_ENV_clipboard = get_shared_ENV_clipboard();
@@ -193,7 +239,9 @@ COLD MoniqueAudioProcessor::MoniqueAudioProcessor() noexcept
         // const MessageManagerLock mmLock;
 
         ui_look_and_feel = std::make_unique<UiLookAndFeel>();
+#if !MONIQUE_HEADLESS
         juce::LookAndFeel::setDefaultLookAndFeel(ui_look_and_feel.get());
+#endif
         midi_control_handler = std::make_unique<MIDIControlHandler>(ui_look_and_feel.get(), this);
     }
 
@@ -660,6 +708,13 @@ COLD MoniqueAudioProcessor::MoniqueAudioProcessor() noexcept
     if (is_plugin())
     {
         init_automatable_parameters();
+#if MONIQUE_WCLAP
+        first_remote_id = synth_data->midi_lfo_popup.get_info().parameter_host_id;
+        for (int i = 0; i != automateable_parameters.size(); ++i)
+        {
+            addParameter(new HostParameter(*this, i));
+        }
+#endif
     }
 
 #ifdef JUCE_IOS
@@ -727,6 +782,9 @@ COLD MoniqueAudioProcessor::~MoniqueAudioProcessor() noexcept
 
     ui_refresher = nullptr;
     midi_control_handler = nullptr;
+#if !MONIQUE_HEADLESS
+    juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
+#endif
     ui_look_and_feel = nullptr;
     data_buffer = nullptr;
     info = nullptr;
@@ -761,6 +819,177 @@ void MoniqueAudioProcessor::processBlockBypassed(juce::AudioSampleBuffer &buffer
     voice->bypass_smoother.set_value(false);
     process(buffer_, midi_messages_, true);
 }
+bool MoniqueAudioProcessor::is_scope_open() const noexcept
+{
+#if MONIQUE_HEADLESS
+    return amp_painter && amp_painter->is_open();
+#else
+    return amp_painter != nullptr;
+#endif
+}
+#if MONIQUE_WCLAP
+void MoniqueAudioProcessor::reset_pending_notes()
+{
+    if (tell_engine)
+    {
+        tell_engine(RESET_NOTES);
+    }
+}
+
+// As getParameterText, for any value
+juce::String MoniqueAudioProcessor::get_parameter_text_for(int index_, float percent_) const
+{
+    if (const Parameter *const param = automateable_parameters.getUnchecked(index_))
+    {
+        const ParameterInfo &info = param->get_info();
+        float value = (info.max_value - info.min_value) * percent_ + info.min_value;
+        if (type_of(param) == IS_BOOL)
+        {
+            value = bool(value);
+        }
+        else if (type_of(param) == IS_INT)
+        {
+            value = int(value);
+        }
+        return juce::String(round001(value));
+    }
+    return juce::String(round01((percent_ * 2 - 1) * 100));
+}
+float MoniqueAudioProcessor::get_percent_for_text(int index_, const juce::String &text_) const
+{
+    const float value = text_.trim().getFloatValue();
+    if (const Parameter *const param = automateable_parameters.getUnchecked(index_))
+    {
+        const ParameterInfo &info = param->get_info();
+        return juce::jlimit(0.0f, 1.0f,
+                            (value - info.min_value) / (info.max_value - info.min_value));
+    }
+    return juce::jlimit(0.0f, 1.0f, (value * 0.01f + 1) * 0.5f);
+}
+
+//==============================================================================
+void MoniqueAudioProcessor::restart_engine() noexcept
+{
+    runtime_notifyer->restart_listeners();
+    data_buffer->clear();
+    voice->restart();
+    synth->restart();
+    current_pos_info.resetToDefault();
+    voice->bypass_smoother.reset(getSampleRate(), 30);
+    voice->reset_internal();
+}
+void MoniqueAudioProcessor::process(juce::AudioSampleBuffer &buffer_,
+                                    juce::MidiBuffer &midi_messages_, bool)
+{
+    const int num_samples = buffer_.getNumSamples();
+    buffer_.clear();
+    if (buffer_.getNumChannels() < 1)
+    {
+        return;
+    }
+
+    if (wants_note_reset.exchange(false))
+    {
+        synth->reset_note_down_store();
+    }
+    if (wants_record_clear.exchange(false))
+    {
+        voice->clear_record_buffer();
+    }
+    if (wants_program_release.exchange(false))
+    {
+        synth_data->arp_was_on_before_change =
+            synth_data->arp_sequencer_data->is_on || synth_data->keep_arp_always_on;
+        synth_data->changed_programm++;
+    }
+    if (const int samples_to_catch = midi_control_handler->samples_to_catch.load())
+    {
+        midi_control_handler->samples_to_catch = juce::jmax(0, samples_to_catch - num_samples);
+    }
+
+    // POSITION
+    const std::int64_t last_samples_since_start = current_pos_info.timeInSamples;
+    const bool was_playing = current_pos_info.isPlaying;
+    if (juce::AudioPlayHead *const play_head = getPlayHead())
+    {
+        if (play_head->getCurrentPosition(current_pos_info))
+        {
+            if (!(current_pos_info.bpm > 0)) // or not a number
+            {
+                current_pos_info.bpm = 120;
+            }
+            current_pos_info.bpm = juce::jlimit(1.0, 1000.0, current_pos_info.bpm);
+
+            const auto position = play_head->getPosition();
+            if (!position->getTimeInSamples() && position->getPpqPosition())
+            {
+                current_pos_info.timeInSamples = std::int64_t(
+                    current_pos_info.ppqPosition * 60.0 / current_pos_info.bpm * getSampleRate());
+            }
+
+            if (current_pos_info.isLooping)
+            {
+                if (last_samples_since_start != 0) // DO NOT USE AT THE START
+                {
+                    current_pos_info.timeInSamples = last_samples_since_start;
+                }
+            }
+        }
+    }
+    if (was_playing && !current_pos_info.isPlaying)
+    {
+        if (amp_painter)
+        {
+            amp_painter->clear_and_keep_minimum();
+        }
+    }
+
+    synth->render_next_block(buffer_, midi_messages_, 0, num_samples);
+    midi_messages_.clear();
+#if MONIQUE_HEADLESS
+    if (amp_painter)
+    {
+        amp_painter->finish();
+    }
+#endif
+
+    if (current_pos_info.isLooping)
+    {
+        if (current_pos_info.isPlaying)
+        {
+            current_pos_info.timeInSamples += num_samples;
+        }
+        else
+        {
+            current_pos_info.timeInSamples = 0;
+        }
+    }
+
+    // Extreme settings make the filters unstable
+    bool is_finite = true;
+    for (int channel = 0; channel != buffer_.getNumChannels(); ++channel)
+    {
+        float *const samples = buffer_.getWritePointer(channel);
+        for (int sid = 0; sid != num_samples; ++sid)
+        {
+            if (std::isfinite(samples[sid]))
+            {
+                samples[sid] = juce::jlimit(-99.99999f, 99.99999f, samples[sid]); // from 100 up the host gets silence
+            }
+            else
+            {
+                samples[sid] = 0;
+                is_finite = false;
+            }
+        }
+    }
+    if (!is_finite)
+    {
+        voice->silence();
+        restart_engine();
+    }
+}
+#else
 void MoniqueAudioProcessor::reset_pending_notes() { synth->reset_note_down_store(); }
 void MoniqueAudioProcessor::process(juce::AudioSampleBuffer &buffer_,
                                     juce::MidiBuffer &midi_messages_, bool bypassed_)
@@ -1141,6 +1370,7 @@ void MoniqueAudioProcessor::process(juce::AudioSampleBuffer &buffer_,
 //==============================================================================
 //==============================================================================
 //==============================================================================
+#endif
 COLD void MoniqueAudioProcessor::prepareToPlay(double sampleRate, int block_size_)
 {
     current_pos_info.timeInSamples = 0;
@@ -1161,9 +1391,15 @@ COLD void MoniqueAudioProcessor::prepareToPlay(double sampleRate, int block_size
     }
 
     voice->reset_internal();
+#if MONIQUE_WCLAP
+    restart_engine();
+#endif
 }
 COLD void MoniqueAudioProcessor::sample_rate_or_block_changed() noexcept
 {
+#if MONIQUE_WCLAP // prepareToPlay does all
+    return;
+#endif
     const bool sr_changed = runtime_notifyer->get_sample_rate() != getSampleRate();
     const bool block_changed = runtime_notifyer->get_block_size() != getBlockSize();
     if (sr_changed || block_changed || force_sample_rate_update)
@@ -1182,6 +1418,10 @@ COLD void MoniqueAudioProcessor::releaseResources()
 }
 COLD void MoniqueAudioProcessor::reset()
 {
+#if MONIQUE_WCLAP
+    restart_engine();
+    return;
+#endif
     current_pos_info.timeInSamples = 0;
     voice->bypass_smoother.set_value(false);
 }
@@ -1314,6 +1554,10 @@ const juce::String MoniqueAudioProcessor::getParameterName(int i_)
 
 void MoniqueAudioProcessor::setParameter(int i_, float percent_)
 {
+    if (!std::isfinite(percent_))
+    {
+        return;
+    }
     Parameter *param = automateable_parameters.getUnchecked(i_);
     if (param)
     {
@@ -1365,11 +1609,22 @@ void MoniqueAudioProcessor::parameter_value_changed(Parameter *param_) noexcept
 
 void MoniqueAudioProcessor::parameter_value_changed_always_notification(Parameter *param_) noexcept
 {
+#if MONIQUE_WCLAP
+    if (param_->get_info().parameter_host_id < first_remote_id)
+    {
+        silent_changes++; // morphing
+        return;
+    }
+#endif
     parameter_value_changed(param_);
 }
 
 void MoniqueAudioProcessor::parameter_value_on_load_changed(Parameter *param_) noexcept
 {
+#if MONIQUE_WCLAP // the state has them all
+    silent_changes++;
+    return;
+#endif
     parameter_value_changed(param_);
     if (has_modulation(param_))
     {
@@ -1386,7 +1641,11 @@ void MoniqueAudioProcessor::parameter_modulation_value_changed(Parameter *param_
 //==============================================================================
 //==============================================================================
 //==============================================================================
+#if MONIQUE_HEADLESS
+bool MoniqueAudioProcessor::hasEditor() const { return false; }
+#else
 bool MoniqueAudioProcessor::hasEditor() const { return true; }
+#endif
 
 const juce::String MoniqueAudioProcessor::getName() const { return JucePlugin_Name; }
 
@@ -1402,7 +1661,11 @@ bool MoniqueAudioProcessor::isOutputChannelStereoPair(int id_) const { return tr
 //==============================================================================
 bool MoniqueAudioProcessor::acceptsMidi() const { return true; }
 
+#if MONIQUE_WCLAP
+bool MoniqueAudioProcessor::producesMidi() const { return false; }
+#else
 bool MoniqueAudioProcessor::producesMidi() const { return true; }
+#endif
 
 //==============================================================================
 //==============================================================================
@@ -1442,6 +1705,29 @@ void MoniqueAudioProcessor::getStateInformation(juce::MemoryBlock &destData)
         juce::String name = modded_name.fromFirstOccurrenceOf("0RIGINAL WAS: ", false, false);
         xml.setAttribute("MODDED_PROGRAM", name == "" ? modded_name : name);
         synth_data->save_to(&xml);
+#if MONIQUE_WCLAP // the original has these in files or forgets them
+        if (!synth_data->is_stereo)
+        {
+            xml.setAttribute("IS_MONO", 1);
+        }
+        if (synth_data->keep_arp_always_on)
+        {
+            xml.setAttribute("KEEP_ARP", "on");
+        }
+        if (synth_data->keep_arp_always_off)
+        {
+            xml.setAttribute("KEEP_ARP", "off");
+        }
+        write_parameter_to_file(xml, &synth_data->glide_motor_time);
+        write_parameter_to_file(xml, &synth_data->morph_motor_time);
+        write_parameter_to_file(xml, &synth_data->midi_pickup_offset);
+        auto midi_map = std::make_unique<juce::XmlElement>("MIDI-PATCH-1.0");
+        synth_data->write_midi_map(*midi_map);
+        if (midi_map->getNumAttributes() > 0)
+        {
+            xml.addChildElement(midi_map.release());
+        }
+#endif
         copyXmlToBinary(xml, destData);
     }
 }
@@ -1449,11 +1735,31 @@ void MoniqueAudioProcessor::getStateInformation(juce::MemoryBlock &destData)
 void MoniqueAudioProcessor::setStateInformation(const void *data, int sizeInBytes)
 {
     auto xml = getXmlFromBinary(data, sizeInBytes);
+#if MONIQUE_WCLAP
+    const juce::ScopedLock not_while_playing(getCallbackLock());
+#endif
     if (xml)
     {
         if (xml->hasTagName("PROJECT-1.0") || xml->hasTagName("MONOLisa"))
         {
             synth_data->read_from(xml.get());
+#if MONIQUE_WCLAP
+            synth_data->set_to_stereo(!xml->getBoolAttribute("IS_MONO"));
+            const juce::String keep_arp = xml->getStringAttribute("KEEP_ARP");
+            synth_data->keep_arp_always_on = keep_arp == "on";
+            synth_data->keep_arp_always_off = keep_arp == "off";
+            read_parameter_from_file(*xml, &synth_data->glide_motor_time);
+            read_parameter_from_file(*xml, &synth_data->morph_motor_time);
+            read_parameter_from_file(*xml, &synth_data->midi_pickup_offset);
+
+            const juce::XmlElement *const new_map = xml->getChildByName("MIDI-PATCH-1.0");
+            juce::XmlElement old_map("MIDI-PATCH-1.0");
+            synth_data->write_midi_map(old_map);
+            if (new_map ? !new_map->isEquivalentTo(&old_map, true) : old_map.getNumAttributes() > 0)
+            {
+                synth_data->read_midi_map(new_map);
+            }
+#endif
             juce::String modded_name = synth_data->alternative_program_name;
             juce::String old_name =
                 xml->getStringAttribute("MODDED_PROGRAM", "1234567899876543212433442424678");

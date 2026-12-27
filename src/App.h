@@ -76,11 +76,15 @@ const int versionNumber = 0x10100;
 // --------------------------------------------------------------------------------------------
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#if MONIQUE_WCLAP
+static constexpr bool is_standalone() noexcept { return false; }
+#else
 static inline bool is_standalone() noexcept
 {
     return juce::PluginHostType::jucePlugInClientCurrentWrapperType ==
            juce::AudioProcessor::wrapperType_Standalone;
 }
+#endif
 
 static inline bool is_mobile() noexcept
 {
@@ -128,7 +132,7 @@ static inline bool is_aax() noexcept
 // --------------------------------------------------------------------------------------------
 
 // INLINING //
-#if JUCE_LINUX || JUCE_MAC
+#if JUCE_LINUX || JUCE_MAC || JUCE_WASM
 #define COLD
 //__attribute__ ((noinline,cold))
 #elif JUCE_WINDOWS || JUCE_IOS || JUCE_ANDROID
@@ -238,7 +242,7 @@ template <int num_channels> class mono_AudioSampleBuffer
 #define MIDI_FOLDER juce::String("/Monoplugs/Monique/MIDI/")
 #if JUCE_MAC
 #define ROOT_FOLDER userApplicationDataDirectory
-#elif JUCE_LINUX || RASPBERRY || JUCE_ANDROID
+#elif JUCE_LINUX || RASPBERRY || JUCE_ANDROID || JUCE_WASM
 #define ROOT_FOLDER userApplicationDataDirectory
 #elif JUCE_WINDOWS
 #define ROOT_FOLDER userApplicationDataDirectory

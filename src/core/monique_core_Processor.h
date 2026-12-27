@@ -84,6 +84,60 @@ class MoniqueAudioProcessor : public juce::AudioProcessor,
   public:
     COLD void reset_pending_notes();
 
+#if MONIQUE_WCLAP
+    // ==============================================================================
+    // WCLAP: the editor and the engine are two modules, each with a whole processor. The editor's
+    // never plays.
+    enum ENGINE_REQUEST
+    {
+        PROGRAM_LOADS,
+        CLEAR_RECORD_BUFFER,
+        RESET_NOTES
+    };
+    // Set by the editor's module
+    std::function<void(ENGINE_REQUEST)> tell_engine;
+    // Something that is saved, but not a parameter, was changed by the user
+    bool is_state_to_send = false;
+    // Counts what changes without a word to the host: morphing changes a hundred parameters. The other
+    // module does the same as soon as it hears of the morph state, so it must not get the values one by
+    // one: they would change its morph sources. The host asks for all values afterwards.
+    std::atomic<int> silent_changes{0};
+    // What the engine does, for the editor
+    struct EngineState
+    {
+        float filter_env_amps[3] = {}, lfo_amps[3] = {}, mfo_amps[4] = {};
+        float step_amp = 0;
+        int step = -1;
+    } engine_state;
+
+    // Engine: done at the start of the next block
+    std::atomic<bool> wants_note_reset{false}, wants_record_clear{false}, wants_program_release{false};
+
+    // As new, without allocating
+    void restart_engine() noexcept;
+
+    void beginParameterChangeGesture(int index_) { getParameters()[index_]->beginChangeGesture(); }
+    void endParameterChangeGesture(int index_) { getParameters()[index_]->endChangeGesture(); }
+
+  private:
+    int first_remote_id = 0;
+    class HostParameter;
+    friend class HostParameter;
+    juce::String get_parameter_text_for(int index_, float percent_) const;
+    float get_percent_for_text(int index_, const juce::String &text_) const;
+    void sendParamChangeMessageToListeners(int index_, float value_)
+    {
+        if (auto *const parameter = getParameters()[index_])
+        {
+            parameter->sendValueChangedMessageToListeners(value_);
+        }
+    }
+#endif
+
+  public:
+    // The scope shows the oscillators, so with it the engine renders without notes, too
+    bool is_scope_open() const noexcept;
+
     inline const juce::AudioPlayHead::CurrentPositionInfo &get_current_pos_info() const noexcept
     {
         return current_pos_info;
@@ -117,6 +171,12 @@ class MoniqueAudioProcessor : public juce::AudioProcessor,
     bool isMetaParameter(int parameterIndex) const override;
 
     void parameter_value_changed(Parameter *) noexcept override;
+#if MONIQUE_WCLAP
+    void parameter_value_changed_by_automation(Parameter *param_) noexcept override
+    {
+        parameter_value_changed(param_);
+    }
+#endif
     void parameter_value_changed_always_notification(Parameter *) noexcept override;
     void parameter_value_on_load_changed(Parameter *) noexcept override;
     void parameter_modulation_value_changed(Parameter *) noexcept override;

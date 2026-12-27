@@ -342,6 +342,10 @@ MIDIControl::~MIDIControl() {}
 
 void MIDIControl::clear()
 {
+    if (!audio_processor)
+    {
+        return;
+    }
     audio_processor->midi_control_handler->remove_trained(this);
     stop_listen_for_feedback();
     send_clear_feedback_only();
@@ -644,6 +648,7 @@ void MIDIControlHandler::set_learn_param(Parameter *param_) noexcept
 
     learning_param = param_;
 }
+#if !MONIQUE_HEADLESS
 void MIDIControlHandler::set_learn_width_ctrl_param(Parameter *param_, Parameter *ctrl_param_,
                                                     juce::Component *comp_) noexcept
 {
@@ -678,6 +683,7 @@ void MIDIControlHandler::set_learn_param(Parameter *param_,
         SET_COMPONENT_TO_MIDI_LEARN(learning_comps[i], ui_look_and_feel);
     }
 }
+#endif
 Parameter *MIDIControlHandler::is_learning() const noexcept { return learning_param; }
 bool MIDIControlHandler::handle_incoming_message(int controller_number_) noexcept
 {
@@ -706,9 +712,11 @@ void MIDIControlHandler::clear() noexcept
     learning_ctrl_param = nullptr;
     is_activated_and_waiting_for_param = false;
 
+#if !MONIQUE_HEADLESS
     for (int i = 0; i != learning_comps.size(); ++i)
     {
         UNSET_COMPONENT_MIDI_LEARN(learning_comps[i], ui_look_and_feel)
     }
     learning_comps.clearQuick();
+#endif
 }

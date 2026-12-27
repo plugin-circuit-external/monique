@@ -1,0 +1,35 @@
+title = "Monique"
+description = "Monophonic synthesizer with three oscillators, three filters, morphing between sounds, a step sequencer, effects and 104 programs"
+authors = ["Thomas Arndt", "Surge Synth Team"]
+license = "GPL-3.0-only"
+homepage = "https://surge-synth-team.org/monique/"
+own = ["src/App.h", "src/core", "src/ui"]
+
+[upstream]
+repository = "https://github.com/surge-synthesizer/monique-monosynth"
+commit = "df7d3395bce862847d40237350d0161a463dcc0d"
+changes = "Built for WebAssembly, with the editor as a separate web module, assignments of MIDI controllers kept in the project, notes and tails that end when the host asks for it, and without program bank B, MTS-ESP, program changes by MIDI, feedback to controllers and the logos of plugin formats."
+
+[[component]]
+name = "dRowAudio"
+license = "MIT"
+url = "https://github.com/drowaudio/drowaudio"
+copyright = ["Copyright 2004-13 by dRowAudio."]
+paths = ["src/core/dRowAudio_AudioUtility.h", "src/core/dRowAudio_Constants.h"]
+notice = ["kit:licenses/MIT.txt"]
+
+[[component]]
+name = "Font Source Code Pro"
+license = "OFL-1.1"
+url = "https://github.com/adobe-fonts/source-code-pro"
+copyright = ["Copyright 2010, 2012 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name 'Source'."]
+paths = ["resources/fonts/SourceCodePro-Medium.otf"]
+notice = ["kit:licenses/fonts/OFL-1.1.txt"]
+
+[[component]]
+name = "Font Lato"
+license = "OFL-1.1"
+url = "https://www.latofonts.com/"
+copyright = ["Copyright (c) 2011-2015 by tyPoland Lukasz Dziedzic (http://www.typoland.com/) with Reserved Font Name \"Lato\"."]
+paths = ["resources/fonts/lato/Lato-Semibold.ttf"]
+notice = ["kit:licenses/fonts/OFL-1.1.txt"]

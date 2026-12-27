@@ -1203,6 +1203,10 @@ static inline void read_parameter_from_file(const juce::XmlElement &xml_,
     const ParameterInfo &info = param_->get_info();
     {
         float new_value = xml_.getDoubleAttribute(info.name, info.init_value);
+        if (!std::isfinite(new_value))
+        {
+            new_value = info.init_value;
+        }
         {
             const float max_value = info.max_value;
             if (new_value > max_value)
@@ -1223,6 +1227,10 @@ static inline void read_parameter_from_file(const juce::XmlElement &xml_,
     {
         float new_modulation_amount =
             xml_.getDoubleAttribute(info.name + juce::String("_mod"), info.init_modulation_amount);
+        if (!std::isfinite(new_modulation_amount))
+        {
+            new_modulation_amount = info.init_modulation_amount;
+        }
         param_->set_modulation_amount_without_notification(new_modulation_amount);
         success = true;
     }
@@ -1238,6 +1246,10 @@ static inline void read_parameter_factory_default_from_file(const juce::XmlEleme
     const ParameterInfo &info = param_->get_info();
     {
         float new_value = xml_.getDoubleAttribute(info.name, info.init_value);
+        if (!std::isfinite(new_value))
+        {
+            new_value = info.init_value;
+        }
         {
             const float max_value = info.max_value;
             if (new_value > max_value)
@@ -1256,6 +1268,10 @@ static inline void read_parameter_factory_default_from_file(const juce::XmlEleme
     {
         float new_modulation_amount =
             xml_.getDoubleAttribute(info.name + juce::String("_mod"), info.init_modulation_amount);
+        if (!std::isfinite(new_modulation_amount))
+        {
+            new_modulation_amount = info.init_modulation_amount;
+        }
         const_cast<ParameterInfo &>(param_->get_info()).factory_default_modulation_amount =
             new_modulation_amount;
     }
@@ -1387,16 +1403,31 @@ class MIDIControlHandler
     UiLookAndFeel *const ui_look_and_feel;
     MoniqueAudioProcessor *const audio_processor;
 
+  public:
+    // Counts the changes of the assignments
+    int revision = 0;
+    // The editor runs in another module: while it learns, the engine only catches the controllers
+    std::atomic<int> samples_to_catch{0};
+    std::atomic<int> caught_controller{-1};
+
+  private:
     bool is_activated_and_waiting_for_param;
     Parameter *learning_param;
     Parameter *learning_ctrl_param;
 
+#if !MONIQUE_HEADLESS
     juce::Array<juce::Component *> learning_comps;
+#endif
     juce::Array<MIDIControl *> trained_midi_ctrls_;
-    void add_trained(MIDIControl *midi_ctrl_) noexcept { trained_midi_ctrls_.add(midi_ctrl_); }
+    void add_trained(MIDIControl *midi_ctrl_) noexcept
+    {
+        trained_midi_ctrls_.addIfNotAlreadyThere(midi_ctrl_);
+        ++revision;
+    }
     void remove_trained(MIDIControl *midi_ctrl_) noexcept
     {
         trained_midi_ctrls_.removeFirstMatchingValue(midi_ctrl_);
+        ++revision;
     }
     friend class MIDIControl;
     MIDIControl *get_trained(juce::String &for_first_name_) noexcept
@@ -1584,6 +1615,16 @@ class LinearSmoother
 
     COLD ~LinearSmoother() noexcept {}
 
+    // As constructed
+    inline void restart(float init_state_ = 0) noexcept
+    {
+        currentValue = target = lastValue = init_state_;
+        step = 0;
+        countdown = -1;
+        stepsToTarget = 0;
+        option = false;
+    }
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LinearSmoother)
 };
 //==============================================================================
@@ -1658,6 +1699,12 @@ template <int min = 0, int max = 1> class LinearSmootherMinMax : public LinearSm
     {
     }
     COLD ~LinearSmootherMinMax() noexcept {}
+
+    inline void restart(float init_state_ = 0) noexcept
+    {
+        LinearSmoother::restart(init_state_);
+        glide_countdown = -1;
+    }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LinearSmootherMinMax)
 };

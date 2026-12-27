@@ -4421,6 +4421,8 @@ Monique_Ui_Mainwindow::Monique_Ui_Mainwindow(Monique_Ui_Refresher *ui_refresher_
     if (!is_mobile())
     {
         resizeLimits.setFixedAspectRatio(original_w / original_h);
+        // the limits of the scale that is kept
+        resizeLimits.setMinimumSize(juce::roundToInt(original_w * 0.6f), juce::roundToInt(original_h * 0.6f));
         resizer = std::make_unique<juce::ResizableCornerComponent>(this, &resizeLimits);
         addAndMakeVisible(*resizer);
     }

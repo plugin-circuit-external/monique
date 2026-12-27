@@ -104,12 +104,6 @@ class Monique_Ui_GlobalSettings : public juce::Component,
     void labelTextChanged(juce::Label *labelThatHasChanged) override;
 
     // Binary resources:
-    static const char *vst_logo_100x_png;
-    static const int vst_logo_100x_pngSize;
-    static const char *au_logo_100x_png;
-    static const int au_logo_100x_pngSize;
-    static const char *aax_logo_100x_png;
-    static const int aax_logo_100x_pngSize;
 
   private:
     //==============================================================================

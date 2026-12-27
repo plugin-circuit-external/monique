@@ -642,6 +642,16 @@ void UiLookAndFeel::drawButtonBackground(juce::Graphics &g, juce::Button &button
     }
 }
 
+// JUCE 7 let the text be a pixel wider than its area before it left out letters
+static void draw_line(juce::Graphics &g, const juce::Font &font, const juce::String &text,
+                      juce::Rectangle<float> area)
+{
+    juce::GlyphArrangement glyphs;
+    glyphs.addCurtailedLineOfText(font, text, 0, 0, area.getWidth() + 1.0f, false);
+    glyphs.justifyGlyphs(0, glyphs.getNumGlyphs(), area.getX(), area.getY(), area.getWidth(),
+                         area.getHeight(), juce::Justification::centred);
+    glyphs.draw(g);
+}
 juce::Font UiLookAndFeel::getTextButtonFont(juce::TextButton &button, int buttonHeigh)
 {
     return defaultFont; // button.getFont();
@@ -728,10 +738,9 @@ void UiLookAndFeel::drawButtonText(juce::Graphics &g, juce::TextButton &button,
     }
     g.setFont(defaultFont.withHeight(fontHeight));
     g.setColour(is_enabled ? color_1 : color_1.interpolatedWith(juce::Colour(0x55333333), 0.3f));
-    g.drawText(
-        button.getButtonText(),
-        juce::Rectangle<float>(leftIndent, yIndent, (width - leftIndent - rightIndent), fontHeight),
-        juce::Justification::centred, false);
+    draw_line(
+        g, defaultFont.withHeight(fontHeight), button.getButtonText(),
+        juce::Rectangle<float>(leftIndent, yIndent, (width - leftIndent - rightIndent), fontHeight));
 }
 
 void UiLookAndFeel::drawTickBox(juce::Graphics &g, juce::Component &component, float x, float y,
@@ -929,7 +938,7 @@ void UiLookAndFeel::getIdealPopupMenuItemSize(const juce::String &text, const bo
 
         idealHeight = standardMenuItemHeight > 0 ? standardMenuItemHeight
                                                  : juce::roundToInt(font.getHeight() * 1.3f);
-        idealWidth = font.getStringWidth(text) + idealHeight * 2;
+        idealWidth = juce::GlyphArrangement::getStringWidthInt(font, text) + idealHeight * 2;
     }
 }
 
@@ -1245,10 +1254,9 @@ void UiLookAndFeel::drawLabel(juce::Graphics &g, juce::Label &label)
             col = theme.area_font_colour;
         }
         g.setColour(is_inverted ? theme.area_colour : col);
-        g.drawText(label.getText(),
-                   juce::Rectangle<float>(leftIndent, yIndent, (width - leftIndent - rightIndent),
-                                          fontHeight),
-                   juce::Justification::centred, false);
+        draw_line(g, defaultFont.withHeight(fontHeight), label.getText(),
+                  juce::Rectangle<float>(leftIndent, yIndent, (width - leftIndent - rightIndent),
+                                         fontHeight));
     }
 }
 
@@ -2315,7 +2323,7 @@ void UiLookAndFeel::drawDocumentWindowTitleBar(juce::DocumentWindow &window, juc
     juce::Font font = defaultFont.withHeight(h * 0.65f);
     g.setFont(font);
 
-    int textW = font.getStringWidth(window.getName());
+    int textW = juce::GlyphArrangement::getStringWidthInt(font, window.getName());
     int iconW = 0;
     int iconH = 0;
 
