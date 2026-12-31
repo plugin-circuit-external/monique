@@ -36,6 +36,8 @@ It takes 5 to 6 % of a core of an M-series Mac while playing, and 3 % without a 
   Now it starts like a new instance, to the bit.
 - The chorus wrote behind its buffer after a change to a lower sample rate, and never cleared it.
 - Nothing is allocated while playing: held keys are in fixed memory, buffers are made for the slowest tempo (20 BPM) in advance.
+- The ladder filter (`src/core/monique_core_LadderFilter.h`) is written anew from a specification, as the original's came from the
+  internet without a licence. It clears itself if it runs away, which left the original's silent or broken until a reset.
 - Values that are no numbers are refused in states and from the host. The output is limited to ±100.
 - It always plays. The original is silent if the host has no transport, and idle in parts while its editor is closed.
 - The parameters are JUCE's old kind, by number. Each has an object now; numbers, names, texts and ids are the original's.

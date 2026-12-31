@@ -18,6 +18,7 @@
 #include "monique_core_Synth.h"
 
 #include "monique_core_Datastructures.h"
+#include "monique_core_LadderFilter.h"
 #include "monique_core_Processor.h"
 #include "ui/monique_ui_AmpPainter.h"
 #include "ui/monique_ui_SegmentedMeter.h"
@@ -2698,15 +2699,11 @@ inline float AmpSmoother<smooth_samples>::get_current_value() const noexcept
 class AnalogFilter : public RuntimeListener
 {
     friend class DoubleAnalogFilter;
-    float p, k, r;
-    float y1, y2, y3, y4;
-    float oldx;
-    float oldy1, oldy2, oldy3;
+    monique_ladder::Filter ladder;
 
     float cutoff, res, res_original;
 
     bool force_update;
-    int zero_counter;
 
   public:
     //==========================================================================
@@ -2742,181 +2739,40 @@ class AnalogFilter : public RuntimeListener
     {
         cutoff = other_.cutoff;
         res = other_.res;
-
-        p = other_.p;
-        k = other_.k;
-        r = other_.r;
+        ladder.coefficients = other_.ladder.coefficients;
     }
     inline void copy_state_from(const AnalogFilter &other_) noexcept
     {
-        oldx = other_.oldx;
-        oldy1 = other_.oldy1;
-        oldy2 = other_.oldy2;
-        oldy3 = other_.oldy3;
-        y1 = other_.y1;
-        y2 = other_.y2;
-        y3 = other_.y3;
-        y4 = other_.y4;
+        ladder.state = other_.ladder.state;
     }
-#define MONO_UNDENORMALISE(n)                                                                      \
-    if (!(n < -1.0e-8f || n > 1.0e-8f))                                                            \
-        n = 0;
     //==========================================================================
-    inline float processLow(float input_and_worker_) noexcept
+    inline float processLowResonance(float in_) noexcept
     {
-        MONO_UNDENORMALISE(input_and_worker_);
-        if (input_and_worker_ != 0)
-        {
-            zero_counter = 0;
-        }
-        else if (y4 == 0)
-        {
-            ++zero_counter;
-        }
-        else
-        {
-            zero_counter = 0;
-        }
-
-        if (zero_counter < 50)
-        {
-            input_and_worker_ -= r * y4;
-            MONO_UNDENORMALISE(input_and_worker_);
-
-            // Four cascaded onepole filters (bilinear transform)
-            y1 = input_and_worker_ * p + oldx * p - k * y1;
-            y2 = y1 * p + oldy1 * p - k * y2;
-            y3 = y2 * p + oldy2 * p - k * y3;
-            y4 = y3 * p + oldy3 * p - k * y4;
-
-            // Clipper band limited sigmoid
-            y4 -= (y4 * y4 * y4) / 6;
-            MONO_UNDENORMALISE(y4);
-
-            oldx = input_and_worker_;
-            oldy1 = y1;
-            oldy2 = y2;
-            oldy3 = y3;
-
-            input_and_worker_ = soft_clipp_greater_1_2(y4);
-            MONO_UNDENORMALISE(input_and_worker_);
-        }
-
-        return input_and_worker_;
+        const auto out = ladder.process(in_);
+        return without_tiny(soft_clipp_greater_1_2(sample_mix(out.stage4, out.stage3 * res)));
     }
-    inline float processLowResonance(float input_and_worker_) noexcept
+    inline float processHighResonance(float in_) noexcept
     {
-        MONO_UNDENORMALISE(input_and_worker_);
-        if (input_and_worker_ != 0)
-        {
-            zero_counter = 0;
-        }
-        else if (y4 == 0)
-        {
-            ++zero_counter;
-        }
-        else
-        {
-            zero_counter = 0;
-        }
-
-        if (zero_counter < 50)
-        {
-            // process input
-            input_and_worker_ -= r * y4;
-            MONO_UNDENORMALISE(y1);
-
-            // Four cascaded onepole filters (bilinear transform)
-            y1 = input_and_worker_ * p + oldx * p - k * y1;
-            y2 = y1 * p + oldy1 * p - k * y2;
-            y3 = y2 * p + oldy2 * p - k * y3;
-            y4 = y3 * p + oldy3 * p - k * y4;
-
-            // Clipper band limited sigmoid
-            y4 -= (y4 * y4 * y4) / 6;
-            MONO_UNDENORMALISE(y4);
-
-            oldx = input_and_worker_;
-            oldy1 = y1;
-            oldy2 = y2;
-            oldy3 = y3;
-
-            input_and_worker_ = soft_clipp_greater_1_2(sample_mix(y4, y3 * res));
-            MONO_UNDENORMALISE(input_and_worker_);
-        }
-
-        return input_and_worker_;
-    }
-    inline float processHighResonance(float input_and_worker_) noexcept
-    {
-        MONO_UNDENORMALISE(input_and_worker_);
-        if (input_and_worker_ != 0)
-        {
-            zero_counter = 0;
-        }
-        else if (y4 == 0)
-        {
-            ++zero_counter;
-        }
-        else
-        {
-            zero_counter = 0;
-        }
-
-        if (zero_counter < 50)
-        {
-            // process input
-            input_and_worker_ -= r * y4;
-            MONO_UNDENORMALISE(input_and_worker_);
-
-            // Four cascaded onepole filters (bilinear transform)
-            y1 = input_and_worker_ * p + oldx * p - k * y1;
-            y2 = y1 * p + oldy1 * p - k * y2;
-            y3 = y2 * p + oldy2 * p - k * y3;
-            y4 = y3 * p + oldy3 * p - k * y4;
-
-            // Clipper band limited sigmoid
-            y4 -= (y4 * y4 * y4) / 6;
-            MONO_UNDENORMALISE(y4);
-
-            oldx = input_and_worker_;
-            oldy1 = y1;
-            oldy2 = y2;
-            oldy3 = y3;
-
-            input_and_worker_ = hard_clipper_1(input_and_worker_ - y4);
-            MONO_UNDENORMALISE(input_and_worker_);
-        }
-
-        return input_and_worker_;
+        return without_tiny(hard_clipper_1(ladder.process(in_).high));
     }
 
     //==========================================================================
     inline void reset() noexcept
     {
-        y1 = y2 = y3 = y4 = oldx = oldy1 = oldy2 = oldy3 = 0;
-        zero_counter = 0;
+        ladder.state.clear();
     }
 
     //==========================================================================
     inline void calc_coefficients(float cutoff_) noexcept
     {
-        {
-            float f = cutoff_ / sample_rate;
+        ladder.coefficients.set(cutoff_, sample_rate, res);
+    }
 
-            // float agressive = 0.98f *( 1.0f - res );
-            // float agressive = 0.98f * jmax(0.0f,( 1.0f/8000.0f*cutoff ));
-            // p=f*((1.99f-agressive)-((0.99f-agressive)*f));
-            p = f * (1.8f - 0.8f * f);
-            k = p * 2 - 1;
-        }
-        {
-            // const float cutoff_power = 1.0f - (0.5f * jmin(1.0f,1.0f/(8000.0f*cutoff_)));
-            float t =
-                (1.0f - p) * 1.386249f; // + ( 0.2f * (1.0f-1.0f/(1000.0f*jmax(0.00001f,cutoff))) );
-            const float t2 = 12.0f + t * t;
-            r = res * (t2 + 6.0f * t) / (t2 - 6.0f * t); // * cutoff_power;
-        }
+  private:
+    // Also turns NaN into 0
+    static inline float without_tiny(float value_) noexcept
+    {
+        return std::abs(value_) > 1.0e-8f ? value_ : 0.0f;
     }
 
   private:
@@ -2932,11 +2788,9 @@ class AnalogFilter : public RuntimeListener
     COLD AnalogFilter(RuntimeNotifyer *const notifyer_) noexcept
         : RuntimeListener(notifyer_),
 
-          p(1), k(1), r(1), y1(0), y2(0), y3(0), y4(0), oldx(0), oldy1(0), oldy2(0), oldy3(0),
-
           cutoff(1000), res(1), res_original(0.99999),
 
-          force_update(true), zero_counter(0)
+          force_update(true)
     {
         sample_rate_or_block_changed();
     }
@@ -2944,7 +2798,7 @@ class AnalogFilter : public RuntimeListener
     void restart() noexcept override
     {
         reset();
-        p = k = r = 1;
+        ladder.coefficients = {};
         cutoff = 1000;
         res = 1;
         res_original = 0.99999;
